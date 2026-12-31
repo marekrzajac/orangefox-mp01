@@ -2066,7 +2066,7 @@ index 358622e75..84a7dfd25 100644
  				<action function="set">need_reboot=1</action>
  				<action function="set">tw_reboot_param=%tw_action_param%</action>
 diff --git a/gui/theme/portrait_hdpi/pages/wipe.xml b/gui/theme/portrait_hdpi/pages/wipe.xml
-index b8899de32..ab44e77c0 100644
+index b8899de32..f4c65c445 100644
 --- a/gui/theme/portrait_hdpi/pages/wipe.xml
 +++ b/gui/theme/portrait_hdpi/pages/wipe.xml
 @@ -15,20 +15,24 @@
@@ -2152,7 +2152,80 @@ index b8899de32..ab44e77c0 100644
  
  			<text style="text_ab_title">
  				<placement x="%center_x%" y="%ab_bc_y%" placement="5"/>
-@@ -164,6 +168,7 @@
+@@ -123,63 +127,67 @@
+ 				<image resource="actionbar_settings"/>
+ 			</image>
+ 
++			<!-- nib style: what it erases in an outlined group, "yes" typed into a pill -->
+ 			<image>
+-				<placement x="%col1_x%" y="%row1_3_y%"/>
+-				<image resource="icon_warning"/>
++				<placement x="40" y="%nib_fd_box_y%"/>
++				<image resource="nib_box_fd"/>
+ 			</image>
+-
+-			<text style="text_body2_fail">
+-				<placement x="%col1_x_indent%" y="%row1_3_y%"/>
+-				<text>{@format_data_ptr1}</text>
++			<fill color="%background%">
++				<placement x="88" y="%nib_fd_legend_y%" w="160" h="60"/>
++			</fill>
++			<text style="caption">
++				<placement x="168" y="%nib_fd_box_y%" placement="4"/>
++				<text>erases</text>
+ 			</text>
+-
+-			<text style="text_body2_fail">
+-				<placement x="%col1_x_indent%" y="%row2_1_y%"/>
+-				<text>{@format_data_ptr2}</text>
++			<text style="text_body2">
++				<placement x="%gl_text_x_in%" y="%nib_fd_l1_y%"/>
++				<text>all your apps and their data,</text>
+ 			</text>
+-
+-			<text style="text_body2_fail">
+-				<placement x="%col1_x_indent%" y="%row2_2_y%"/>
+-				<text>{@format_data_ptr3}</text>
++			<text style="text_body2">
++				<placement x="%gl_text_x_in%" y="%nib_fd_l2_y%"/>
++				<text>backups, photos, videos and music,</text>
+ 			</text>
+-
+-			<text style="text_body2_fail">
+-				<condition var1="tw_has_adopted_storage" var2="1"/>
+-				<placement x="%col1_x_indent%" y="%row2_3_y%"/>
+-				<text>{@also_wipes} {@adopted_storage}</text>
++			<text style="text_body2">
++				<placement x="%gl_text_x_in%" y="%nib_fd_l3_y%"/>
++				<text>and internal storage's encryption.</text>
+ 			</text>
+-
+ 			<text style="text_body2">
+-				<placement x="%col1_x%" y="%row3_1_y%"/>
+-				<text>{@yes_continue}</text>
++				<condition var1="tw_has_adopted_storage" var2="1"/>
++				<placement x="%gl_text_x_in%" y="%nib_fd_yes_y%"/>
++				<text>{@also_wipes} {@adopted_storage}</text>
+ 			</text>
+ 
+-			<text style="caption_hl">
+-				<placement x="%col1_x%" y="%row3_3a_y%"/>
+-				<text>{@confirm_wipe_cptn}</text>
++			<image>
++				<placement x="40" y="%nib_fd_pill_y%"/>
++				<image resource="nib_box_pin"/>
++			</image>
++			<fill color="%background%">
++				<placement x="72" y="%nib_fd_pill_legend_y%" w="%nib_legend_w3%" h="60"/>
++			</fill>
++			<text style="caption">
++				<placement x="%nib_legend3_cx%" y="%nib_fd_pill_ly%" placement="4"/>
++				<text>type yes</text>
+ 			</text>
+-
+ 			<input>
+-				<placement x="%col1_x%" y="%row4_1a_y%" w="%input_w%" h="%input_height%"/>
++				<placement x="%gl_text_x_in%" y="%nib_fd_input_y%" w="%nib_dc_input_w%" h="%input_height%"/>
  				<text>%tw_confirm_formatdata%</text>
  				<data name="tw_confirm_formatdata"/>
  				<restrict minlen="3" maxlen="3" allow="yes"/>
@@ -2160,7 +2233,11 @@ index b8899de32..ab44e77c0 100644
  				<action function="page">formatdata_confirm</action>
  			</input>
  
-@@ -175,11 +180,13 @@
+-			<fill color="%accent%">
+-				<placement x="%col1_x%" y="%row4_2a_y%" w="%input_w%" h="%input_line_height%" placement="1"/>
+-			</fill>
+-
+ 			<template name="gestures_key"/>
  
  			<action>
  				<touch key="home"/>
@@ -2174,7 +2251,7 @@ index b8899de32..ab44e77c0 100644
  				<action function="page">wipe</action>
  			</action>
  		</page>
-@@ -198,6 +205,7 @@
+@@ -198,6 +206,7 @@
  
  			<action>
  				<condition var1="tw_confirm_formatdata" op="!=" var2="yes"/>
@@ -2182,7 +2259,7 @@ index b8899de32..ab44e77c0 100644
  				<action function="page">formatdata</action>
  			</action>
  		</page>
-@@ -220,12 +228,8 @@
+@@ -220,12 +229,8 @@
  				<text>%tw_text2%</text>
  			</text>
  
@@ -2197,7 +2274,7 @@ index b8899de32..ab44e77c0 100644
  				<placement x="%center_x%" y="%slider_y%" placement="5"/>
  				<action function="page">wipe_action_page</action>
  			</slider>
-@@ -292,8 +296,8 @@
+@@ -292,8 +297,8 @@
  				<text>{@wipe_hdr}</text>
  			</text>
  
@@ -2208,7 +2285,7 @@ index b8899de32..ab44e77c0 100644
  				<text>%tw_complete_text1%</text>
  			</text>
  
-@@ -476,7 +480,8 @@
+@@ -476,7 +481,8 @@
  					<condition var1="tw_partition_mount_point" var2="/data"/>
  					<placement x="%btn_raised_right_x%" y="%row_btn_y%" placement="1"/>
  					<text>{@format_data_btn}</text>
@@ -2218,7 +2295,7 @@ index b8899de32..ab44e77c0 100644
  				</button>
  
  				<button style="btn_raised">
-@@ -584,13 +589,8 @@
+@@ -584,13 +590,8 @@
  					<listitem name="F2FS">f2fs<condition var1="tw_partition_f2fs" var2="1"/></listitem>
  				</listbox>
  
@@ -2235,10 +2312,10 @@ index b8899de32..ab44e77c0 100644
  					<placement x="%center_x%" y="%slider_y%" placement="5"/>
  					<action function="set">tw_back=refreshfilesystem</action>
 diff --git a/gui/theme/portrait_hdpi/resources/images.xml b/gui/theme/portrait_hdpi/resources/images.xml
-index 1d8dec09f..cfd8681e7 100644
+index 1d8dec09f..bca482c8e 100644
 --- a/gui/theme/portrait_hdpi/resources/images.xml
 +++ b/gui/theme/portrait_hdpi/resources/images.xml
-@@ -12,18 +12,29 @@
+@@ -12,18 +12,30 @@
          <image name="cursor" filename="Default/Other/cursor" retainaspect="1"/>
  
          <!-- TODO: create variables -->
@@ -2268,6 +2345,7 @@ index 1d8dec09f..cfd8681e7 100644
 +		<shape name="nib_box_rparts" color="#000000" radius="40" stroke="5" w="1000" h="%nib_rs_parts_h%" />
 +		<shape name="nib_box_pin" color="#000000" radius="75" stroke="5" w="1000" h="150" />
 +		<shape name="nib_box_info" color="#000000" radius="40" stroke="5" w="1000" h="250" />
++		<shape name="nib_box_fd" color="#000000" radius="40" stroke="5" w="1000" h="330" />
 +		<shape name="nib_hold_base" color="#000000" radius="-1" stroke="5" w="984" h="160" />
 +		<shape name="nib_hold_fill" color="#000000" radius="-1" w="984" h="160" />
 +
@@ -2275,7 +2353,7 @@ index 1d8dec09f..cfd8681e7 100644
  
  		<shape name="nb_empty" color="#00000000" w="318" h="144" />
  		<shape name="nb_hl" color="#B8B8B842" radius="-1" w="318" h="144" />
-@@ -41,6 +52,9 @@
+@@ -41,6 +53,9 @@
  		<shape name="fab" color="%accent%" radius="-1" w="168" h="168" />
  		<shape name="fab_hl" color="%cards_bg%" radius="-1" w="168" h="168" />
  		<shape name="tab_hl" color="%accent%" radius="-1" w="312" h="8" />
@@ -2285,7 +2363,7 @@ index 1d8dec09f..cfd8681e7 100644
  		
  		<image name="actionbar_btn" filename="Default/ActionBar/actionbar_btn" retainaspect="1"/>
  		<image name="actionbar_btn_hl" filename="Default/ActionBar/actionbar_btn_hl" retainaspect="1"/>
-@@ -78,7 +92,7 @@
+@@ -78,7 +93,7 @@
  		<image name="style_apply_black" filename="SVG/Workshop/apply.svg" retainaspect="1" tint="#000000"/>
  		<image name="style_shadow" filename="Default/Workshop/style_shadow" retainaspect="1"/>
  	
@@ -2498,7 +2576,7 @@ index 3ee589cb0..33b56f41f 100644
  		
  		<style name="console">
 diff --git a/gui/theme/portrait_hdpi/resources/vars.xml b/gui/theme/portrait_hdpi/resources/vars.xml
-index ba55e4b00..5d3145895 100644
+index ba55e4b00..5f1786126 100644
 --- a/gui/theme/portrait_hdpi/resources/vars.xml
 +++ b/gui/theme/portrait_hdpi/resources/vars.xml
 @@ -25,7 +25,7 @@
@@ -2584,7 +2662,7 @@ index ba55e4b00..5d3145895 100644
  		<variable name="bl_h2" value="288"/>
  		<variable name="bl_h3" value="432"/>
  		<variable name="bl_h4" value="576"/>
-@@ -394,13 +395,71 @@
+@@ -394,13 +395,81 @@
  		<variable name="fileselector_width" value="%screen_w%"/>
  		<variable name="fileselector_terminal_height" value="%screen_min_cut%-600"/>
  		<variable name="fileselector_separatorheight" value="2"/>
@@ -2644,6 +2722,16 @@ index ba55e4b00..5d3145895 100644
 +		<variable name="nib_rs_parts_h" value="%screen_h%-1590"/>
 +		<variable name="nib_rs_plist_y" value="920+%cutout_w%"/>
 +		<variable name="nib_rs_plist_h" value="%screen_h%-1660"/>
++		<variable name="nib_fd_box_y" value="400+%cutout_w%"/>
++		<variable name="nib_fd_legend_y" value="370+%cutout_w%"/>
++		<variable name="nib_fd_l1_y" value="450+%cutout_w%"/>
++		<variable name="nib_fd_l2_y" value="530+%cutout_w%"/>
++		<variable name="nib_fd_l3_y" value="610+%cutout_w%"/>
++		<variable name="nib_fd_yes_y" value="760+%cutout_w%"/>
++		<variable name="nib_fd_pill_y" value="830+%cutout_w%"/>
++		<variable name="nib_fd_pill_legend_y" value="800+%cutout_w%"/>
++		<variable name="nib_fd_pill_ly" value="822+%cutout_w%"/>
++		<variable name="nib_fd_input_y" value="867+%cutout_w%"/>
 +		<variable name="nib_dc_box_y" value="600+%cutout_w%"/>
 +		<variable name="nib_dc_legend_y" value="570+%cutout_w%"/>
 +		<variable name="nib_dc_input_y" value="627+%cutout_w%"/>
@@ -2659,7 +2747,7 @@ index ba55e4b00..5d3145895 100644
  		<variable name="search_bar_line_y" value="238+%cutout_w%"/>
  		<variable name="path_text_y" value="268+%cutout_w%"/>
  		<variable name="path_y" value="240+%cutout_w%"/>
-@@ -408,8 +467,8 @@
+@@ -408,8 +477,8 @@
  		<variable name="ab_search_y" value="168+%cutout_w%"/>
  		<variable name="ab_search_text_y" value="138+%cutout_w%"/>
  
@@ -2670,7 +2758,7 @@ index ba55e4b00..5d3145895 100644
  		<variable name="ab0_y" value="84+%cutout_w%"/>
  		<variable name="ab_y" value="156+%cutout_w%"/>
  		<variable name="ab2_y" value="324+%cutout_w%"/>
-@@ -437,7 +496,10 @@
+@@ -437,7 +506,10 @@
  		<variable name="main_switch_icon_x" value="946"/>
  
  		<!-- Advanced -->
@@ -2682,7 +2770,7 @@ index ba55e4b00..5d3145895 100644
  
  		<!-- Sort menu -->
  		<variable name="ab_menu_y" value="72+%cutout_w%"/>
-@@ -474,13 +536,13 @@
+@@ -474,13 +546,13 @@
  		<variable name="row_btn_bottom_y" value="%screen_h%-156"/>
  		<variable name="row_btn_y" value="%screen_h%-450"/>
  		<variable name="row_btn1_y" value="%screen_h%-300"/>
@@ -2698,7 +2786,7 @@ index ba55e4b00..5d3145895 100644
  		
  		<!-- Progress -->
  		<variable name="progressbar_x" value="0"/>
-@@ -495,7 +557,7 @@
+@@ -495,7 +567,7 @@
  		
  		<!-- Input fields -->
  		<variable name="input_encr_width" value="696"/>

@@ -9,9 +9,9 @@ black and white, outlined groups, big hold-to-confirm buttons, and a layout size
 |---|---|---|
 | ![](screenshots/files.png) | ![](screenshots/install.png) | ![](screenshots/backup.png) |
 
-| Installed | Restore | Reboot |
+| Installed | Restore | Format Data |
 |---|---|---|
-| ![](screenshots/install-done.png) | ![](screenshots/restore.png) | ![](screenshots/reboot.png) |
+| ![](screenshots/install-done.png) | ![](screenshots/restore.png) | ![](screenshots/format.png) |
 
 ## What works
 - Unlocks your data with your PIN (Minimal's Android 15 and nib os).
@@ -21,7 +21,7 @@ black and white, outlined groups, big hold-to-confirm buttons, and a layout size
 
 ## Install
 1. Unlock the bootloader (Minimal's instructions).
-2. `fastboot flash vendor_boot_a OrangeFox-...-vendor_boot.img`
+2. `fastboot flash vendor_boot_a OrangeFox-R12.0_eink-MP01-r32-vendor_boot.img` (from [Releases](../../releases))
 3. `fastboot reboot recovery`
 To go back: flash your own saved `vendor_boot_a` image.
 
