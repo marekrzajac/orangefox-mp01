@@ -9,9 +9,9 @@ black and white, outlined groups, big hold-to-confirm buttons, and a layout size
 |---|---|---|
 | ![](screenshots/files.png) | ![](screenshots/install.png) | ![](screenshots/backup.png) |
 
-| Restore | Format Data | Reboot |
+| Installed | Restore | Reboot |
 |---|---|---|
-| ![](screenshots/restore.png) | ![](screenshots/format.png) | ![](screenshots/reboot.png) |
+| ![](screenshots/install-done.png) | ![](screenshots/restore.png) | ![](screenshots/reboot.png) |
 
 ## What works
 - Unlocks your data with your PIN (Minimal's Android 15 and nib os).
