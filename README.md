@@ -38,4 +38,7 @@ OrangeFox (fox_12.1) with our patches in [source/](source/) (GPL-3.0): the e-ink
 on page change, and the nib style (plus Format Data and decrypt fixes for the MP01).
 
 ## Credits
+Made by [marekrzajac](https://github.com/marekrzajac), together with
+[Claude Code](https://claude.com/claude-code) (Anthropic's AI coding assistant).
+
 OrangeFox Recovery Project · TWRP · Magisk (GPL-3.0) · Phosphor Icons (MIT).
