@@ -1,0 +1,2897 @@
+diff --git a/gui/listbox.cpp b/gui/listbox.cpp
+index 426810be4..4037f6b37 100644
+--- a/gui/listbox.cpp
++++ b/gui/listbox.cpp
+@@ -205,6 +205,7 @@ GUIListBox::GUIListBox(xml_node<>* node) : GUIScrollList(node)
+ 		groupArrow = LoadAttrImage(child, "arrowresource");
+ 		groupColor = LoadAttrColor(child, "color", &isGroup);
+ 	}
++	nibLoadStyle(node);
+ }
+ 
+ GUIListBox::~GUIListBox()
+diff --git a/gui/objects.hpp b/gui/objects.hpp
+index bdf35bd6d..435b59e3a 100644
+--- a/gui/objects.hpp
++++ b/gui/objects.hpp
+@@ -700,6 +700,22 @@ protected:
+ 	COLOR groupColor;
+ 	ImageResource* groupArrow;
+ 	bool isGroup;
++
++	// nib style: outlined groups, dotted inset separators, legend heading on the outline
++	int mGroupOutline;   // outline stroke in px (0 = classic filled group)
++	int mGroupRadius;    // corner radius in px
++	int mGroupOffset;    // horizontal inset of the group box in px
++	int mDotInset;       // dotted separator inset from the group edge in px
++	bool mSepDotted;     // draw separators as dots
++	int mSepInset;       // inset for (non-group) separators in px
++	std::string mLegend; // heading drawn into the top outline
++	FontResource* mLegendFont;
++	int mLegendPad;      // extra top padding reserved for the legend (part of mItemPaddingTop)
++	void nibDots(int x, int y, int w, int s);
++	void nibFill(int x, int y, int w, int h);
++	std::string nibFit(const std::string& s, void* font, int maxw);
++	void nibCorners(int x, int y, int w, int r, int sw, bool top);
++	void nibLoadStyle(xml_node<>* node);
+ };
+ 
+ class GUIFileSelector : public GUIScrollList
+@@ -1078,6 +1094,13 @@ protected:
+ 	int sTouchW, sTouchH;
+ 	int sCurTouchX;
+ 	int sUpdate;
++	// nib style: press-and-hold to confirm instead of swiping
++	int sHoldMs, sHoldSteps, sHoldStep;
++	bool sHolding;
++	struct timespec sHoldStart;
++	std::string sHoldText;
++	FontResource* sHoldFont;
++	COLOR sHoldColor;
+ };
+ 
+ // these are ASCII codes reported via NotifyCharInput
+diff --git a/gui/scrolllist.cpp b/gui/scrolllist.cpp
+index 2b0694138..a607df31a 100755
+--- a/gui/scrolllist.cpp
++++ b/gui/scrolllist.cpp
+@@ -19,6 +19,7 @@
+ 	along with TWRP.  If not, see <http://www.gnu.org/licenses/>.
+ */
+ 
++#include <math.h>
+ #include <string.h>
+ 
+ extern "C" {
+@@ -44,6 +45,9 @@ GUIScrollList::GUIScrollList(xml_node<>* node) : GUIObject(node)
+ 	mHeaderSeparatorH = mHeaderH = actualItemHeight = 0;
+ 	mHeaderIsStatic = false;
+ 	mItemPaddingTop = mItemPaddingBottom = 0;
++	mGroupOutline = mDotInset = mSepInset = mLegendPad = 0;
++	mGroupRadius = 32; mGroupOffset = 45;
++	mSepDotted = false; mLegendFont = NULL;
+ 	groupArrow = mBackground = mHeaderIcon = NULL;
+ 	mFont = NULL;
+ 	mFastScrollW = mFastScrollLineW = mFastScrollRectW = mFastScrollRectH = 0;
+@@ -118,6 +122,8 @@ GUIScrollList::GUIScrollList(xml_node<>* node) : GUIObject(node)
+ 	{
+ 		mSeparatorColor = LoadAttrColor(child, "color");
+ 		mSeparatorH = LoadAttrIntScaleY(child, "height");
++		mSepDotted = LoadAttrInt(child, "dotted", 0) != 0;
++		mSepInset = LoadAttrIntScaleX(child, "inset", 0);
+ 	}
+ 
+ 	// [Yacha] Group item padding - add spacing between items in a group
+@@ -304,7 +310,18 @@ int GUIScrollList::Render(void)
+ 
+ 		// Add the separator
+ 		gr_color(mSeparatorColor.red, mSeparatorColor.green, mSeparatorColor.blue, mSeparatorColor.alpha);
+-		gr_fill(mRenderX, yPos + actualItemHeight - mSeparatorH, listW, mSeparatorH);
++		if (isGroup && mGroupOutline > 0) {
++			// nib: dotted inset line between rows inside the outline, none after the last row
++			if (groupStatus == 1 || groupStatus == 2) {
++				int gx = mRenderX + mGroupOffset + mDotInset;
++				int gw = mRenderW - 2 * mGroupOffset - 2 * mDotInset;
++				nibDots(gx, yPos + actualItemHeight - mSeparatorH, gw, mSeparatorH);
++			}
++		} else if (mSepDotted) {
++			nibDots(mRenderX + mSepInset, yPos + actualItemHeight - mSeparatorH, listW - 2 * mSepInset, mSeparatorH);
++		} else {
++			gr_fill(mRenderX + mSepInset, yPos + actualItemHeight - mSeparatorH, listW - 2 * mSepInset, mSeparatorH);
++		}
+ 
+ 		// Move the yPos, accounting for padding
+ 		yPos += actualItemHeight;
+@@ -315,6 +332,19 @@ int GUIScrollList::Render(void)
+ 		}
+ 	}
+ 
++	// nib: legend heading sits on the top outline, on a background-coloured gap
++	if (!mLegend.empty() && mLegendFont && mLegendFont->GetResource() && firstDisplayedItem == 0) {
++		std::string legend = gui_parse_text(mLegend);
++		int lineY = mRenderY + mHeaderH + y_offset + mLegendPad;
++		int tw = twrpTruetype::gr_ttf_measureEx(legend.c_str(), mLegendFont->GetResource());
++		int pad = mGroupRadius / 2 > 8 ? mGroupRadius / 2 : 8;
++		int lx = mRenderX + mGroupOffset + mGroupRadius;
++		gr_color(mBackgroundColor.red, mBackgroundColor.green, mBackgroundColor.blue, 255);
++		nibFill(lx, lineY - mLegendPad, tw + 2 * pad, 2 * mLegendPad + mGroupOutline);
++		gr_color(mFontColor.red, mFontColor.green, mFontColor.blue, mFontColor.alpha);
++		gr_textEx_scaleW(lx + pad, lineY + mGroupOutline / 2, legend.c_str(), mLegendFont->GetResource(), mRenderW, TEXT_ONLY_RIGHT, 0);
++	}
++
+ 	// Render the Header (last so that it overwrites the top most row for per pixel scrolling)
+ 	yPos = mRenderY;
+ 	if (mHeaderH > 0) {
+@@ -407,9 +437,40 @@ void GUIScrollList::RenderStdItem(int yPos, bool selected, ImageResource* icon,
+ 	}
+ 
+ 	int iconAndTextH = actualItemHeight;
+-	int groupOffset = 45;
++	int groupOffset = mGroupOffset;
+ 
+-	if (groupStatus > 0) {
++	if (groupStatus > 0 && mGroupOutline > 0) {
++		// nib: draw the group as one rounded outline split across its rows
++		int x = mRenderX + groupOffset;
++		int w = mRenderW - 2 * groupOffset;
++		int y = yPos, h = iconAndTextH;
++		if (groupStatus == 1 || groupStatus == 4) { y -= mItemPaddingTop - mLegendPad; h += mItemPaddingTop - mLegendPad; }
++		if (groupStatus == 3 || groupStatus == 4) h += mItemPaddingBottom;
++		int r = mGroupRadius, sw = mGroupOutline;
++		if (isHighlight) {
++			gr_color(highlightColor.red, highlightColor.green, highlightColor.blue, highlightColor.alpha);
++			nibFill(x + sw, y + (groupStatus == 1 || groupStatus == 4 ? sw : 0), w - 2 * sw, h - (groupStatus == 4 ? 2 * sw : sw));
++		}
++		if (groupStatus == 2) {
++			gr_color(mSeparatorColor.red, mSeparatorColor.green, mSeparatorColor.blue, mSeparatorColor.alpha);
++			gr_fill(x, y, sw, h);
++			gr_fill(x + w - sw, y, sw, h);
++		} else {
++			gr_color(mSeparatorColor.red, mSeparatorColor.green, mSeparatorColor.blue, mSeparatorColor.alpha);
++			bool top = (groupStatus == 1 || groupStatus == 4), bot = (groupStatus == 3 || groupStatus == 4);
++			if (r * 2 > h) r = h / 2;
++			int sideTop = top ? y + r : y, sideBot = bot ? y + h - r : y + h;
++			nibFill(x, sideTop, sw, sideBot - sideTop);
++			nibFill(x + w - sw, sideTop, sw, sideBot - sideTop);
++			if (top) { nibFill(x + r, y, w - 2 * r, sw); nibCorners(x, y, w, r, sw, true); }
++			if (bot) { nibFill(x + r, y + h - sw, w - 2 * r, sw); nibCorners(x, y + h - r, w, r, sw, false); }
++		}
++		if (groupArrow && groupArrow->GetResource()) {
++			int arrowH = groupArrow->GetHeight();
++			int arrowW = groupArrow->GetWidth();
++			gr_blit(groupArrow->GetResource(), 0, 0, arrowW, arrowH, x + w - mDotInset - arrowW, yPos + (iconAndTextH - arrowH) / 2);
++		}
++	} else if (groupStatus > 0) {
+ 		int x = mRenderX + groupOffset;
+ 		int w = mRenderW - 2 * groupOffset;
+ 		int h = iconAndTextH;
+@@ -498,9 +559,22 @@ void GUIScrollList::RenderStdItem(int yPos, bool selected, ImageResource* icon,
+ 	// render label text
+ 	if (mFont && mFont->GetResource()) {
+ 		int textX = mRenderX + maxIconWidth + 5;
++		// nib: trim long names with an ellipsis so nothing runs off the edge or under the › button
++		int nibRight = mRenderX + mRenderW - scale_theme_x(40);
++		// nib: inside an outlined group the text stops before the outline and its inner padding
++		if (mGroupOutline > 0)
++			nibRight = mRenderX + mRenderW - mGroupOffset - mDotInset - scale_theme_x(16);
++		if (groupStatus > 0 && groupArrow && groupArrow->GetResource())
++			nibRight = mRenderX + mRenderW - mGroupOffset - mDotInset - groupArrow->GetWidth() - scale_theme_x(24);
++		std::string nibT1 = nibFit(text ? text : "", mFont->GetResource(), nibRight - textX);
++		std::string nibT2 = nibFit(addtext ? addtext : "", mFont->GetResource(), nibRight - textX);
++		text = nibT1.c_str();
++		if (addtext != NULL) addtext = nibT2.c_str();
+ 		if (addtext != NULL) { //[f/d] draw 2 lines
+-			int textY = yPos + (iconAndTextH / 2) - scale_theme_y(34);
+-			int textYt = yPos + (iconAndTextH / 2) + scale_theme_y(24);
++			// nib: space the two lines by the real font height so larger text never collides
++			int nibFh = twrpTruetype::gr_ttf_getMaxFontHeight(mFont->GetResource());
++			int textY = yPos + (iconAndTextH / 2) - (nibFh * 55) / 100;
++			int textYt = yPos + (iconAndTextH / 2) + (nibFh * 55) / 100;
+ 			gr_textEx_scaleW(textX, textY, text, mFont->GetResource(), mRenderW, TEXT_ONLY_RIGHT, 0);
+ 
+ 			COLOR addtext_color = {0, 0, 0, 0};
+@@ -918,3 +992,73 @@ bool GUIScrollList::MoveSelectionUp()
+ 
+ 	return false;
+ }
++
++// nib style: a row of square dots (size s, gap 2s) from x to x+w at y
++void GUIScrollList::nibDots(int x, int y, int w, int s)
++{
++	if (s < 1) s = 1;
++	for (int dx = 0; dx + s <= w; dx += 3 * s)
++		gr_fill(x + dx, y, s, s);
++}
++
++// nib style: read <group outline radius offset inset/> and <legend text font/>
++void GUIScrollList::nibLoadStyle(xml_node<>* node)
++{
++	xml_node<>* child = FindNode(node, "group");
++	if (child) {
++		mGroupOutline = LoadAttrIntScaleY(child, "outline", 0);
++		if (child->first_attribute("radius")) mGroupRadius = LoadAttrIntScaleX(child, "radius", 32);
++		if (child->first_attribute("offset")) mGroupOffset = LoadAttrIntScaleX(child, "offset", 45);
++		mDotInset = LoadAttrIntScaleX(child, "inset", 0);
++	}
++	child = FindNode(node, "legend");
++	if (child) {
++		mLegend = LoadAttrString(child, "text", "");
++		mLegendFont = LoadAttrFont(child, "font");
++		if (!mLegendFont) mLegendFont = mFont;
++		if (!mLegend.empty() && mLegendFont && mLegendFont->GetResource()) {
++			mLegendPad = twrpTruetype::gr_ttf_getMaxFontHeight(mLegendFont->GetResource()) / 2;
++			mItemPaddingTop += mLegendPad;
++		}
++	}
++}
++
++void GUIScrollList::nibFill(int x, int y, int w, int h)
++{
++	if (w > 0 && h > 0)
++		gr_fill(x, y, w, h);
++}
++
++// nib style: two rounded corners (left + right) of an outline, r rows tall, starting at y.
++// top=true draws the upper corners, false the lower ones.
++void GUIScrollList::nibCorners(int x, int y, int w, int r, int sw, bool top)
++{
++	if (r <= 0) return;
++	for (int i = 0; i < r; i++) {
++		double dy = top ? (r - i - 0.5) : (i + 0.5);
++		double o = r - sqrt((double)r * r - dy * dy);
++		int ri = r - sw;
++		double in = (ri > 0 && dy < ri) ? r - sqrt((double)ri * ri - dy * dy) : r;
++		int x0 = (int)(o + 0.5), x1 = (int)(in + 0.5);
++		if (x1 <= x0) x1 = x0 + 1;
++		nibFill(x + x0, y + i, x1 - x0, 1);                 // left corner span
++		nibFill(x + w - x1, y + i, x1 - x0, 1);             // right corner span
++	}
++}
++
++// nib style: shorten s with a trailing ellipsis until it fits in maxw pixels (UTF-8 safe)
++std::string GUIScrollList::nibFit(const std::string& s, void* font, int maxw)
++{
++	if (!font || maxw <= 0 || s.empty()) return s;
++	if (twrpTruetype::gr_ttf_measureEx(s.c_str(), font) <= maxw) return s;
++	std::string t = s;
++	const std::string ell = "\xE2\x80\xA6";
++	while (!t.empty()) {
++		size_t n = t.size() - 1;
++		while (n > 0 && ((unsigned char)t[n] & 0xC0) == 0x80) n--;
++		t.erase(n);
++		std::string c = t + ell;
++		if (twrpTruetype::gr_ttf_measureEx(c.c_str(), font) <= maxw) return c;
++	}
++	return ell;
++}
+diff --git a/gui/slider.cpp b/gui/slider.cpp
+index f7e6039b4..18b0dd10a 100755
+--- a/gui/slider.cpp
++++ b/gui/slider.cpp
+@@ -58,6 +58,8 @@ GUISlider::GUISlider(xml_node<>* node) : GUIObject(node)
+ 	sSliderUsed = NULL;
+ 	sTouch = NULL;
+ 	sTouchW = 20;
++	sHoldMs = 0; sHoldSteps = 5; sHoldStep = 0; sHolding = false; sHoldFont = NULL;
++	sHoldColor = COLOR(0, 0, 0, 255);
+ 
+ 	if (!node)
+ 	{
+@@ -74,6 +76,21 @@ GUISlider::GUISlider(xml_node<>* node) : GUIObject(node)
+ 		sTouch = LoadAttrImage(child, "touch");
+ 	}
+ 
++	// nib: <hold ms="1200" steps="5" text="hold to confirm" font="..." color="#000000"/>
++	child = FindNode(node, "hold");
++	if (child) {
++		sHoldMs = LoadAttrInt(child, "ms", 1200);
++		sHoldSteps = LoadAttrInt(child, "steps", 5);
++		if (sHoldSteps < 1) sHoldSteps = 1;
++		sHoldText = LoadAttrString(child, "text", "hold to confirm");
++		sHoldFont = LoadAttrFont(child, "font");
++		sHoldColor = LoadAttrColor(child, "color", COLOR(0, 0, 0, 255));
++	}
++	// nib: per-slider label, e.g. <holdtext text="{@swipe_wipe}"/>
++	child = node->first_node("holdtext");
++	if (child && sHoldMs > 0)
++		sHoldText = LoadAttrString(child, "text", sHoldText.c_str());
++
+ 	// Load the text label
+ 	sSliderLabel = new GUIText(node);
+ 	if (sSliderLabel->Render() < 0)
+@@ -138,6 +155,31 @@ int GUISlider::Render(void)
+ 	if (!sSlider || !sSlider->GetResource())
+ 		return -1;
+ 
++	if (sHoldMs > 0) {
++		// nib: outlined pill that fills in steps while held; label flips to white where filled
++		gr_blit(sSlider->GetResource(), 0, 0, mRenderW, mRenderH, mRenderX, mRenderY);
++		int fillW = mRenderW * sHoldStep / sHoldSteps;
++		if (fillW > 0 && sSliderUsed && sSliderUsed->GetResource())
++			gr_blit(sSliderUsed->GetResource(), 0, 0, fillW, mRenderH, mRenderX, mRenderY);
++		FontResource* f = sHoldFont;
++		if (f && f->GetResource()) {
++			std::string t = gui_parse_text(sHoldText);
++			int tw = twrpTruetype::gr_ttf_measureEx(t.c_str(), f->GetResource());
++			int tx = mRenderX + (mRenderW - tw) / 2, ty = mRenderY + mRenderH / 2;
++			gr_clip(mRenderX + fillW, mRenderY, mRenderW - fillW, mRenderH);
++			gr_color(sHoldColor.red, sHoldColor.green, sHoldColor.blue, 255);
++			gr_textEx_scaleW(tx, ty, t.c_str(), f->GetResource(), mRenderW, TEXT_ONLY_RIGHT, 0);
++			if (fillW > 0) {
++				gr_clip(mRenderX, mRenderY, fillW, mRenderH);
++				gr_color(255, 255, 255, 255);
++				gr_textEx_scaleW(tx, ty, t.c_str(), f->GetResource(), mRenderW, TEXT_ONLY_RIGHT, 0);
++			}
++			gr_noclip();
++		}
++		sUpdate = 0;
++		return 0;
++	}
++
+ 	// Draw the slider
+ 	gr_blit(sSlider->GetResource(), 0, 0, mRenderW, mRenderH, mRenderX, mRenderY);
+ 
+@@ -168,6 +210,26 @@ int GUISlider::Update(void)
+ 	if (!isConditionTrue())
+ 		return 0;
+ 
++	if (sHoldMs > 0 && sHolding) {
++		struct timespec now;
++		clock_gettime(CLOCK_MONOTONIC, &now);
++		long ms = (now.tv_sec - sHoldStart.tv_sec) * 1000 + (now.tv_nsec - sHoldStart.tv_nsec) / 1000000;
++		int step = (int)(ms * sHoldSteps / sHoldMs);
++		if (step > sHoldSteps) step = sHoldSteps;
++		if (step != sHoldStep) {
++			sHoldStep = step;
++			sUpdate = 1;
++		}
++		if (ms >= sHoldMs) {
++			sHolding = false;
++#ifndef TW_NO_HAPTICS
++			DataManager::Vibrate("tw_button_vibrate");
++#endif
++			sAction->doActions();
++			sHoldStep = 0;
++			sUpdate = 1;
++		}
++	}
+ 	if (sUpdate)
+ 		return 2;
+ 	return 0;
+@@ -180,6 +242,20 @@ int GUISlider::NotifyTouch(TOUCH_STATE state, int x, int y)
+ 
+ 	static bool dragging = false;
+ 
++	if (sHoldMs > 0) {
++		// nib: hold anywhere on the pill; lifting or sliding off cancels
++		bool inside = x >= mRenderX && x <= mRenderX + mRenderW && y >= mRenderY - mRenderH / 2 && y <= mRenderY + mRenderH * 3 / 2;
++		if (state == TOUCH_START && inside) {
++			sHolding = true;
++			clock_gettime(CLOCK_MONOTONIC, &sHoldStart);
++			sHoldStep = 0;
++			sUpdate = 1;
++		} else if ((state == TOUCH_DRAG && !inside) || state == TOUCH_RELEASE) {
++			if (sHolding || sHoldStep) { sHolding = false; sHoldStep = 0; sUpdate = 1; }
++		}
++		return 0;
++	}
++
+ 	switch (state)
+ 	{
+ 	case TOUCH_START:
+diff --git a/gui/theme/common/languages/en.xml b/gui/theme/common/languages/en.xml
+index 831749cb1..8269381e1 100644
+--- a/gui/theme/common/languages/en.xml
++++ b/gui/theme/common/languages/en.xml
+@@ -56,12 +56,12 @@
+ 		<string name="queue_hdr">Queue</string>
+ 		<string name="raised_clearqueue_btn">Clear Queue</string>
+ 		<string name="raised_viewqueue_btn">View Queue</string>
+-		<string name="zip_queue_count">%tw_zip_queue_count% of max of 10 Files queued</string>
++		<string name="zip_queue_count">%tw_zip_queue_count% of 10 in queue</string>
+ 		<string name="folder">Folder</string>
+ 		<string name="file">File</string>
+-		<string name="zip_sig_chk">ZIP signature verification</string>
+-		<string name="inject_twrp_chk">Inject OrangeFox after install</string>
+-		<string name="install_reboot_chk">Reboot after installation is complete</string>
++		<string name="zip_sig_chk">Verify zip signature</string>
++		<string name="inject_twrp_chk">Inject OrangeFox after</string>
++		<string name="install_reboot_chk">Reboot when done</string>
+ 		<string name="options_hdr">Options</string>
+ 		<string name="zip_queue">Queue</string>
+ 		<string name="install_zip_count_hdr">Installing file %tw_zip_index% of %tw_zip_queue_count%</string>
+@@ -80,9 +80,9 @@
+ 		<string name="wiping_cache_dalvik">Wiping Cache &amp; Dalvik...</string>
+ 		<string name="wipe_cache_dalvik_complete">Cache &amp; Dalvik Wipe completed</string>
+ 		<string name="cache_dalvik_done">Cache &amp; Dalvik Wipe completed</string>
+-		<string name="swipe_wipe">Swipe to Wipe</string>
++		<string name="swipe_wipe">press and hold to wipe</string>
+ 		<string name="rebooting">Rebooting...</string>
+-		<string name="swipe_reboot">Swipe to Reboot</string>
++		<string name="swipe_reboot">press and hold to reboot</string>
+ 		<string name="confirm_action">Confirm Action</string>
+ 		<string name="cancel_btn">Cancel</string>
+ 		<string name="wipe_hdr">Wipe</string>
+@@ -97,7 +97,7 @@
+ 		<string name="advanced_wipe_btn">Advanced Wipe</string>
+ 		<string name="wipe_enc_confirm">Wipe Encryption from Data</string>
+ 		<string name="formatting_data">Formatting Data...</string>
+-		<string name="swipe_format_data">Swipe to Format Data</string>
++		<string name="swipe_format_data">press and hold to format data</string>
+ 		<string name="factory_reset_complete">Factory Reset completed</string>
+ 		<string name="sel_part_hdr">Select Partitions</string>
+ 		<string name="wipe_sel_confirm">Wipe Selected Partitions</string>
+@@ -129,29 +129,29 @@
+ 		<string name="resize_confirm">Resize partition</string>
+ 		<string name="resizing">Resizing...</string>
+ 		<string name="resize_complete">Resize completed</string>
+-		<string name="swipe_resize">Swipe to Resize</string>
++		<string name="swipe_resize">press and hold to resize</string>
+ 		<string name="repair_btn">Repair FS</string>
+ 		<string name="repair_confirm">Repair partition</string>
+ 		<string name="repairing">Repairing...</string>
+ 		<string name="repair_complete">Repair completed</string>
+-		<string name="swipe_repair">Swipe to Repair</string>
++		<string name="swipe_repair">press and hold to repair</string>
+ 		<string name="change_fs_btn">Change FS</string>
+ 		<string name="change_fs_warn1">Some ROMs or kernels may not support</string>
+ 		<string name="change_fs_warn2">some file systems. Proceed with caution!</string>
+ 		<string name="change_fs_confirm">Change FS to</string>
+ 		<string name="formatting">Formatting...</string>
+ 		<string name="format_complete">Format completed</string>
+-		<string name="swipe_change_fs">Swipe to Change</string>
++		<string name="swipe_change_fs">press and hold to change</string>
+ 		<string name="back_btn">Back</string>
+ 		<string name="wipe_enc_btn">Wipe Encryption</string>
+-		<string name="swipe_factory_reset">Swipe to Factory Reset</string>
++		<string name="swipe_factory_reset">press and hold to factory reset</string>
+ 		<string name="backup_hdr">Backup</string>
+ 		<string name="encryption_hdr">Enable Encryption</string>
+ 		<string name="name">Name</string>
+ 		<string name="enable_backup_comp_chk">Enable compression</string>
+ 		<string name="skip_md5_backup_chk">Skip MD5 generation during backup</string>
+ 		<string name="disable_backup_space_chk">Disable free space check before backup</string>
+-		<string name="swipe_backup">Swipe to Backup</string>
++		<string name="swipe_backup">press and hold to backup</string>
+ 		<string name="backup_name_exists">A backup with that name already exists!</string>
+ 		<string name="pass_not_match">Passwords do not match!</string>
+ 		<string name="partitions">Partitions</string>
+@@ -165,18 +165,18 @@
+ 		<string name="del_backup_confirm2">This cannot be undone!</string>
+ 		<string name="deleting_backup">Deleting Backup...</string>
+ 		<string name="backup_deleted">Backup deleted</string>
+-		<string name="swipe_delete">Swipe to Delete</string>
++		<string name="swipe_delete">press and hold to delete</string>
+ 		<string name="restore_backup_date">Backup Date</string>
+ 		<string name="restore_md5_chk">Check MD5 of backup files</string>
+ 		<string name="restore_enable_md5_chk">Enable MD5 verification of backup files</string>
+ 		<string name="restore_complete">Restore completed</string>
+-		<string name="swipe_restore">Swipe to Restore</string>
++		<string name="swipe_restore">press and hold to restore</string>
+ 		<string name="rename_backup_hdr">Rename Backup</string>
+ 		<string name="rename_backup_confirm">Rename Backup</string>
+ 		<string name="rename_backup_confirm2">This cannot be undone!</string>
+ 		<string name="renaming_backup">Renaming Backup...</string>
+ 		<string name="rename_backup_complete">Backup rename completed</string>
+-		<string name="swipe_to_rename">Swipe to Rename</string>
++		<string name="swipe_to_rename">press and hold to rename</string>
+ 		<string name="mount_hdr">Mount</string>
+ 		<string name="mount_sys_ro_chk">Mount system partitions read-only</string>
+ 		<string name="erofs_is_ro_fs">EROFS is a read-only file system and cannot be mounted in read/write mode!</string>
+@@ -197,7 +197,7 @@
+ 		<string name="rb_download_btn">Download</string>
+ 		<string name="rb_edl_btn">Edl</string>
+ 		<string name="turning_off">Turning Off...</string>
+-		<string name="swipe_power_off">Swipe to Power Off</string>
++		<string name="swipe_power_off">press and hold to power off</string>
+ 		<string name="sys_ro">System Partition</string>
+ 		<string name="sys_ro_hdr">Unmodified System Partition</string>
+ 		<string name="sys_rop1">OrangeFox can leave your system partition</string>
+@@ -209,7 +209,7 @@
+ 		<string name="sys_rop6">may still modify the system partition.</string>
+ 		<string name="sys_ro_never_show_chk">Never show this screen again</string>
+ 		<string name="sys_ro_keep_ro_btn">Keep Read-Only</string>
+-		<string name="swipe_allow_mod">Swipe to Allow Modifications</string>
++		<string name="swipe_allow_mod">press and hold to allow modifications</string>
+ 		<string name="settings_hdr">Settings</string>
+ 		<string name="settings_cptn">General</string>
+ 		<string name="use_rmrf_chk">Use rm -rf instead of formatting</string>
+@@ -281,7 +281,7 @@
+ 		<string name="inject_twrp_confirm">Re-Inject OrangeFox</string>
+ 		<string name="injecting_twrp">Re-Injecting OrangeFox...</string>
+ 		<string name="inject_twrp_complete">OrangeFox Injection completed</string>
+-		<string name="swipe_to_confirm">Swipe to Confirm</string>
++		<string name="swipe_to_confirm">press and hold to confirm</string>
+ 		<string name="part_sd_hdr">Partition SD</string>
+ 		<string name="rem_sd">Removable Storage</string>
+ 		<string name="rem_sd_sel">Select a removable device!</string>
+@@ -297,11 +297,13 @@
+ 		<string name="btn_flat_less">-</string>
+ 		<string name="part_sd_swap_sz">Swap Size:</string>
+ 		<string name="file_system">File System:</string>
+-		<string name="swipe_part_sd">Swipe to Partition</string>
++		<string name="swipe_part_sd">press and hold to partition</string>
+ 		<string name="partitioning_sd">Partitioning SD Card...</string>
+ 		<string name="partitioning_sd2">This will take a few minutes.</string>
+ 		<string name="part_sd_complete">Partitioning completed</string>
+-		<string name="swipe_to_unlock">Swipe to Unlock</string>
++		<string name="nib_queue">Queue</string>
++		<string name="nib_hold">press and hold</string>
++		<string name="swipe_to_unlock">press and hold to unlock</string>
+ 		<string name="fm_actions">Actions</string>
+ 		<string name="fm_hdr">Files</string>
+ 		<string name="fm_sel_file">Select a File or Folder</string>
+@@ -341,7 +343,7 @@
+ 		<string name="adb_sideload_hdr">ADB Sideload</string>
+ 		<string name="sideload_wipe_dalvik_chk">Wipe Dalvik Cache</string>
+ 		<string name="sideload_wipe_cache_chk">Wipe Cache</string>
+-		<string name="swipe_to_sideload">Swipe to Start Sideload</string>
++		<string name="swipe_to_sideload">press and hold to start sideload</string>
+ 		<string name="sideload_confirm">ADB Sideload</string>
+ 		<string name="sideload_usage">Usage: "adb sideload filename.zip"</string>
+ 		<string name="sideload_complete">ADB Sideload completed</string>
+@@ -350,7 +352,7 @@
+ 		<string name="fix_contexts_note1">Note: Fixing contexts is rarely needed.</string>
+ 		<string name="fix_contexts_note2">Fixing SELinux contexts may cause</string>
+ 		<string name="fix_contexts_note3">your device to not boot properly.</string>
+-		<string name="swipe_to_fix_contexts">Swipe to Fix Contexts</string>
++		<string name="swipe_to_fix_contexts">press and hold to fix contexts</string>
+ 		<string name="fixing_contexts">Fixing Contexts...</string>
+ 		<string name="fix_contexts_complete">Fix Contexts completed</string>
+ 		<string name="reboot_hdr">Reboot</string>
+@@ -553,7 +555,7 @@
+ 		<string name="zip_wipe_cache">One or more ZIP requested a cache wipe -- Wiping cache now.</string>
+ 		<string name="and_sec_wipe_err">Unable to wipe android secure</string>
+ 		<string name="dalvik_wipe_err">Failed to wipe dalvik</string>
+-		<string name="auto_gen">(Default name – will be auto generated)</string>
++		<string name="auto_gen">automatic name</string>
+ 		<string name="curr_date">(Current Date)</string>
+ 		<string name="backup_name_len">Backup name is too long.</string>
+ 		<string name="backup_name_invalid">Backup name '{1}' contains invalid character: '{1}'</string>
+@@ -571,8 +573,8 @@
+ 		<string name="show_cpu_temp_bar">Show CPU temperature</string>
+ 		<string name="ts_inform">Information</string>
+ 		<string name="sel_splash_png">Select Splash PNG</string>
+-		<string name="swipe_to_install">Swipe to Install</string>
+-		<string name="swipe_to_install_img">Swipe to install Image</string>
++		<string name="swipe_to_install">press and hold to install</string>
++		<string name="swipe_to_install_img">press and hold to install image</string>
+ 		<string name="sel_image_type">Select Image Type!</string>
+ 		<string name="zip_add_queue">Add to Queue</string>
+ 		<string name="part_fs_error_1">Partition Options are not</string>
+@@ -774,11 +776,11 @@
+ 		<string name="keep_storage_data">Skip wipe when restoring Storage</string>
+ 		<string name="zip_compatible_err">Zip Treble compatibility error!</string>
+ 
+-		<string name="unmount_sys_install">Unmount System before installing a ZIP</string>
++		<string name="unmount_sys_install">Unmount system first</string>
+ 		<string name="unmount_system">Unmounting System...</string>
+ 		<string name="unmount_system_err">Failed to unmount System</string>		
+ 
+-		<string name="unmount_vendor_install">Unmount Vendor before installing a ZIP</string>
++		<string name="unmount_vendor_install">Unmount vendor first</string>
+ 		<string name="unmount_vendor">Unmounting Vendor...</string>
+ 		<string name="unmount_vendor_err">Failed to unmount Vendor</string>	
+ 			
+@@ -833,7 +835,7 @@
+ 		<string name="repack">Repack</string>
+ 
+ 		<string name="fox_save_load_aromafm_config_chk">Save/load AromaFM settings</string>
+-		<string name="search_help">Search files and folders...</string>
++		<string name="search_help">Search…</string>
+ 		
+ 		<string name="reboot_to_take_effect">Reboot for changes to take effect</string>
+ 		<string name="fox_modules_hdr">Fox Addons</string>
+@@ -1241,7 +1243,7 @@
+ 		<string name="unmapping_super_devices">Unmapping Super Devices...</string>
+ 		<string name="unmap_super_devices_complete">Unmapped all Super Devices</string>
+ 
+-		<string name="auto_reflashtwrp_chk">Reflash OrangeFox after flashing a ROM</string>
++		<string name="auto_reflashtwrp_chk">Reflash OrangeFox after</string>
+ 		<string name="modified_ramdisk_error">ramdisk files have been modified, unable to create ramdisk to flash. fastboot boot OrangeFox and try this option again or go back to Files and install img file as Recovery Ramdisk using Install Ramdisk button.</string>
+ 		<string name="create_ramdisk_error">failed to create ramdisk to flash.</string>
+ 		<string name="reflash_twrp">Flash current OrangeFox</string>
+diff --git a/gui/theme/portrait_hdpi/images/SVG/Controls/nib_check_off.svg b/gui/theme/portrait_hdpi/images/SVG/Controls/nib_check_off.svg
+new file mode 100644
+index 000000000..42c55470b
+--- /dev/null
++++ b/gui/theme/portrait_hdpi/images/SVG/Controls/nib_check_off.svg
+@@ -0,0 +1,4 @@
++<?xml version="1.0" encoding="utf-8"?>
++<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
++	<rect x="6" y="6" width="88" height="88" rx="24" ry="24" fill="none" stroke="#000000" stroke-width="8"/>
++</svg>
+diff --git a/gui/theme/portrait_hdpi/images/SVG/Controls/nib_check_on.svg b/gui/theme/portrait_hdpi/images/SVG/Controls/nib_check_on.svg
+new file mode 100644
+index 000000000..0ab1a8099
+--- /dev/null
++++ b/gui/theme/portrait_hdpi/images/SVG/Controls/nib_check_on.svg
+@@ -0,0 +1,5 @@
++<?xml version="1.0" encoding="utf-8"?>
++<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
++	<rect x="2" y="2" width="96" height="96" rx="26" ry="26" fill="#000000"/>
++	<path d="M 26,52 L 43,69 L 75,33" fill="none" stroke="#FFFFFF" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
++</svg>
+diff --git a/gui/theme/portrait_hdpi/images/SVG/Controls/nib_radio_off.svg b/gui/theme/portrait_hdpi/images/SVG/Controls/nib_radio_off.svg
+new file mode 100644
+index 000000000..fb4d4591b
+--- /dev/null
++++ b/gui/theme/portrait_hdpi/images/SVG/Controls/nib_radio_off.svg
+@@ -0,0 +1,4 @@
++<?xml version="1.0" encoding="utf-8"?>
++<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
++	<circle cx="50" cy="50" r="44" fill="none" stroke="#000000" stroke-width="8"/>
++</svg>
+diff --git a/gui/theme/portrait_hdpi/images/SVG/Controls/nib_radio_on.svg b/gui/theme/portrait_hdpi/images/SVG/Controls/nib_radio_on.svg
+new file mode 100644
+index 000000000..98bc65427
+--- /dev/null
++++ b/gui/theme/portrait_hdpi/images/SVG/Controls/nib_radio_on.svg
+@@ -0,0 +1,5 @@
++<?xml version="1.0" encoding="utf-8"?>
++<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
++	<circle cx="50" cy="50" r="48" fill="#000000"/>
++	<path d="M 28,52 L 44,67 L 73,35" fill="none" stroke="#FFFFFF" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
++</svg>
+diff --git a/gui/theme/portrait_hdpi/images/SVG/Dialog/nib_arrow.svg b/gui/theme/portrait_hdpi/images/SVG/Dialog/nib_arrow.svg
+new file mode 100644
+index 000000000..80b2c5694
+--- /dev/null
++++ b/gui/theme/portrait_hdpi/images/SVG/Dialog/nib_arrow.svg
+@@ -0,0 +1,5 @@
++<?xml version="1.0" encoding="utf-8"?>
++<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 104 104">
++	<circle cx="52" cy="52" r="47" fill="none" stroke="#000000" stroke-width="6"/>
++	<path fill="none" stroke="#000000" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" d="M 44,33 L 63,52 L 44,71"/>
++</svg>
+diff --git a/gui/theme/portrait_hdpi/images/SVG/Dialog/nib_sheet_bottom.svg b/gui/theme/portrait_hdpi/images/SVG/Dialog/nib_sheet_bottom.svg
+new file mode 100644
+index 000000000..5480349e1
+--- /dev/null
++++ b/gui/theme/portrait_hdpi/images/SVG/Dialog/nib_sheet_bottom.svg
+@@ -0,0 +1,4 @@
++<?xml version="1.0" encoding="utf-8"?>
++<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 100">
++	<path fill="none" stroke="#000000" stroke-width="6" stroke-linecap="round" d="M 4,0 L 4,4 A 70,93 0 0 0 74,96 L 1006,96 A 70,93 0 0 0 1076,4 L 1076,0"/>
++</svg>
+diff --git a/gui/theme/portrait_hdpi/images/SVG/Dialog/nib_sheet_top.svg b/gui/theme/portrait_hdpi/images/SVG/Dialog/nib_sheet_top.svg
+new file mode 100644
+index 000000000..8f742d4c9
+--- /dev/null
++++ b/gui/theme/portrait_hdpi/images/SVG/Dialog/nib_sheet_top.svg
+@@ -0,0 +1,4 @@
++<?xml version="1.0" encoding="utf-8"?>
++<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 100">
++	<path fill="none" stroke="#000000" stroke-width="6" stroke-linecap="round" d="M 4,100 L 4,96 A 70,93 0 0 1 74,4 L 1006,4 A 70,93 0 0 1 1076,96 L 1076,100"/>
++</svg>
+diff --git a/gui/theme/portrait_hdpi/images/SVG/Dialog/nib_tab_left.svg b/gui/theme/portrait_hdpi/images/SVG/Dialog/nib_tab_left.svg
+new file mode 100644
+index 000000000..0a918029b
+--- /dev/null
++++ b/gui/theme/portrait_hdpi/images/SVG/Dialog/nib_tab_left.svg
+@@ -0,0 +1,4 @@
++<?xml version="1.0" encoding="utf-8"?>
++<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 270 400">
++	<path fill="#000000" d="M 1,400 L 1,96 A 73,96 0 0 1 74,1 L 270,1 L 270,400 Z"/>
++</svg>
+diff --git a/gui/theme/portrait_hdpi/images/SVG/Dialog/nib_tab_mid.svg b/gui/theme/portrait_hdpi/images/SVG/Dialog/nib_tab_mid.svg
+new file mode 100644
+index 000000000..7bc317f26
+--- /dev/null
++++ b/gui/theme/portrait_hdpi/images/SVG/Dialog/nib_tab_mid.svg
+@@ -0,0 +1,4 @@
++<?xml version="1.0" encoding="utf-8"?>
++<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 270 400">
++	<rect x="0" y="1" width="270" height="399" fill="#000000"/>
++</svg>
+diff --git a/gui/theme/portrait_hdpi/images/SVG/Dialog/nib_tab_right.svg b/gui/theme/portrait_hdpi/images/SVG/Dialog/nib_tab_right.svg
+new file mode 100644
+index 000000000..427b2346a
+--- /dev/null
++++ b/gui/theme/portrait_hdpi/images/SVG/Dialog/nib_tab_right.svg
+@@ -0,0 +1,4 @@
++<?xml version="1.0" encoding="utf-8"?>
++<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 270 400">
++	<path fill="#000000" d="M 0,1 L 196,1 A 73,96 0 0 1 269,96 L 269,400 L 0,400 Z"/>
++</svg>
+diff --git a/gui/theme/portrait_hdpi/images/SVG/NavPanel/backup.svg b/gui/theme/portrait_hdpi/images/SVG/NavPanel/backup.svg
+index f5ee27123..95dc700f3 100644
+--- a/gui/theme/portrait_hdpi/images/SVG/NavPanel/backup.svg
++++ b/gui/theme/portrait_hdpi/images/SVG/NavPanel/backup.svg
+@@ -1,4 +1,3 @@
+ <?xml version="1.0" encoding="utf-8"?>
+-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 72 48">
+-	<path display="inline" fill="#000000" fill-opacity="1" d="M 10.084523,46.255702 C 8.6484771,45.541211 7.214283,44.76436 5.9878217,43.727926 4.8387311,42.756874 3.8502194,41.582812 3.0074619,40.334086 2.2855055,39.264351 1.7195138,38.08358 1.2638222,36.874825 0.80369875,35.654315 0.49192682,34.373924 0.27938811,33.086337 0.07853335,31.869532 -0.03480365,30.628607 0.00956839,29.395978 0.06144014,27.955009 0.12322512,27.233074 0.6343588,25.116067 0.97007766,23.72559 1.5533903,22.354474 2.2666709,21.097839 2.994812,19.815022 3.899521,18.619643 4.9318738,17.568641 c 1.1392346,-1.159814 2.4510963,-2.159409 3.8368323,-3.00583 1.1790441,-0.720172 2.4696979,-1.249264 3.7621719,-1.734495 1.266478,-0.475472 3.892354,-1.145709 3.892354,-1.145709 0,0 1.242231,-2.2985831 2.021423,-3.3402096 0.868476,-1.1609817 1.818938,-2.2837664 2.93269,-3.2093679 1.30746,-1.0865855 2.800837,-1.9493062 4.328521,-2.69089 C 27.211534,1.711243 28.798151,1.1211152 30.42493,0.7325618 32.388272,0.26362094 34.416937,0.00211022 36.434956,1.4814327e-5 38.408773,-0.00203469 40.403633,0.20845566 42.314801,0.70430734 44.189407,1.1906727 46.02461,1.9204073 47.694234,2.9055176 c 1.501454,0.8858866 2.847185,2.042625 4.077623,3.280654 1.221519,1.229056 2.306587,2.6074939 3.236022,4.0721554 0.778517,1.226836 1.429746,2.544674 1.934213,3.908604 0.198411,0.536444 0.326998,1.099337 0.423088,1.663441 0.123791,0.726722 0.195271,2.203165 0.195271,2.203165 0,0 2.528063,0.269766 3.722818,0.675066 1.493628,0.506686 2.905337,1.275549 4.210996,2.163391 0.959334,0.652342 1.833005,1.440173 2.618984,2.295267 0.698022,0.759401 1.319867,1.598332 1.837896,2.491527 0.464421,0.800764 0.821774,1.665323 1.121916,2.541736 0.333791,0.974668 0.577211,1.983223 0.747643,2.999679 0.112242,0.669418 0.184537,1.349774 0.178999,2.028607 -0.0068,0.833399 -0.08778,1.671375 -0.260364,2.486551 -0.333732,1.576331 -0.754579,3.164575 -1.487932,4.597772 -0.724798,1.416475 -1.678636,2.742785 -2.822289,3.845431 -1.101125,1.061643 -2.406839,1.934937 -3.793471,2.574927 C 62.188799,47.401273 59.028543,48 59.028543,48 L 36.800156,47.999214 14.571768,47.99843 c 0,0 -3.050155,-1.027718 -4.487245,-1.742728 z"/>
+-</svg>
++<!-- Phosphor Icons (bold) "archive" - MIT License, (c) 2023 Phosphor Icons -->
++<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 60 60"><g transform="scale(0.234375)" fill="#000000"><path d="M224,44H32A20,20,0,0,0,12,64V88a20,20,0,0,0,16,19.6V192a20,20,0,0,0,20,20H208a20,20,0,0,0,20-20V107.6A20,20,0,0,0,244,88V64A20,20,0,0,0,224,44ZM36,68H220V84H36ZM52,188V108H204v80Zm112-52a12,12,0,0,1-12,12H104a12,12,0,0,1,0-24h48A12,12,0,0,1,164,136Z"/></g></svg>
+diff --git a/gui/theme/portrait_hdpi/images/SVG/NavPanel/backup_d.svg b/gui/theme/portrait_hdpi/images/SVG/NavPanel/backup_d.svg
+index 062175770..95dc700f3 100644
+--- a/gui/theme/portrait_hdpi/images/SVG/NavPanel/backup_d.svg
++++ b/gui/theme/portrait_hdpi/images/SVG/NavPanel/backup_d.svg
+@@ -1,4 +1,3 @@
+ <?xml version="1.0" encoding="utf-8"?>
+-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 72 48">
+-	<path display="inline" fill="none" fill-opacity="1" stroke="#000000" stroke-width="5.54942" stroke-linejoin="round" stroke-dasharray="none" stroke-opacity="1" d="M 12.082052,43.682659 C 10.756694,43.050774 9.4330422,42.363736 8.3011122,41.447126 7.2405896,40.588341 6.328269,39.550015 5.550469,38.445657 4.884158,37.499598 4.3617916,36.455339 3.9412229,35.386333 3.516565,34.306929 3.2288231,33.174567 3.032666,32.035841 2.8472924,30.959715 2.7426909,29.862258 2.783643,28.772135 2.8315153,27.497761 2.8885394,26.85929 3.3602771,24.987037 3.6701199,23.757319 4.2084719,22.544721 4.8667755,21.433368 5.538794,20.298859 6.373771,19.241682 7.3265533,18.312189 8.377979,17.286465 9.5887266,16.402436 10.867655,15.653872 c 1.088169,-0.63691 2.279339,-1.104834 3.472194,-1.533964 1.168864,-0.420502 3.592345,-1.013252 3.592345,-1.013252 0,0 1.146485,-2.032837 1.865621,-2.954038 0.801535,-1.0267571 1.67874,-2.0197336 2.706647,-2.8383237 1.206685,-0.960962 2.584957,-1.723941 3.994891,-2.3797885 1.389618,-0.6463954 2.853943,-1.1682969 4.355333,-1.5119286 1.812015,-0.4147252 3.684319,-0.6460022 5.546793,-0.6478552 1.821682,-0.00181 3.662785,0.1843425 5.426645,0.6228672 1.73012,0.4301353 3.42387,1.0755033 4.964804,1.9467223 1.385728,0.7834668 2.627736,1.8064714 3.763333,2.901368 1.12737,1.0869621 2.128803,2.3060345 2.986601,3.6013615 0.71851,1.084998 1.319544,2.250479 1.78513,3.456722 0.183117,0.474423 0.301793,0.972237 0.390478,1.471125 0.11425,0.642703 0.180219,1.94845 0.180219,1.94845 0,0 2.333208,0.238578 3.435876,0.597019 1.378505,0.448107 2.681406,1.128081 3.886426,1.913276 0.885392,0.576923 1.691725,1.27367 2.41712,2.029904 0.644223,0.671604 1.218136,1.413544 1.69624,2.203475 0.428623,0.708184 0.758431,1.472791 1.035441,2.247879 0.308064,0.861984 0.53272,1.753937 0.690017,2.652877 0.103587,0.592025 0.170312,1.193724 0.1652,1.794077 -0.0063,0.737046 -0.08101,1.478141 -0.240294,2.199072 -0.308008,1.394086 -0.696419,2.79871 -1.373245,4.066211 -0.668934,1.252713 -1.549254,2.425683 -2.604759,3.400849 -1.016254,0.938906 -2.221327,1.711235 -3.501081,2.277233 -1.335332,0.590578 -4.252003,1.120084 -4.252003,1.120084 L 36.738528,45.22457 16.223435,45.223909 c 0,0 -2.815057,-0.908901 -4.141383,-1.541248 z"/>
+-</svg>
++<!-- Phosphor Icons (bold) "archive" - MIT License, (c) 2023 Phosphor Icons -->
++<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 60 60"><g transform="scale(0.234375)" fill="#000000"><path d="M224,44H32A20,20,0,0,0,12,64V88a20,20,0,0,0,16,19.6V192a20,20,0,0,0,20,20H208a20,20,0,0,0,20-20V107.6A20,20,0,0,0,244,88V64A20,20,0,0,0,224,44ZM36,68H220V84H36ZM52,188V108H204v80Zm112-52a12,12,0,0,1-12,12H104a12,12,0,0,1,0-24h48A12,12,0,0,1,164,136Z"/></g></svg>
+diff --git a/gui/theme/portrait_hdpi/images/SVG/NavPanel/bup.svg b/gui/theme/portrait_hdpi/images/SVG/NavPanel/bup.svg
+index 81411ca35..95dc700f3 100644
+--- a/gui/theme/portrait_hdpi/images/SVG/NavPanel/bup.svg
++++ b/gui/theme/portrait_hdpi/images/SVG/NavPanel/bup.svg
+@@ -1,11 +1,3 @@
+ <?xml version="1.0" encoding="utf-8"?>
+-<svg xmlns="http://www.w3.org/2000/svg" width="72" height="72" viewBox="0 0 24 24">
+-	<path fill="none" stroke="#000000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-miterlimit="10" d="
+-		M12,10v7c0,1.1,0.9,2,2,2h4.5c0.97,0,1.81-0.34,2.48-1.02C21.66,17.31,22,16.47,22,15.5s-0.34-1.81-1.02-2.48
+-		C20.31,12.34,19.47,12,18.5,12H18l0-0.98c0-1.43-0.49-2.84-1.43-3.92C15.35,5.71,13.81,5,12,5l0,0c-1.65,0-3.08,0.59-4.24,1.75
+-		c-0.93,0.93-1.49,2.02-1.68,3.26c-1.07,0.09-2,0.53-2.77,1.32C2.49,12.16,2.01,13.3,2,14.45c-0.01,1.31,0.47,2.43,1.42,3.33
+-		C4.15,18.47,5.6,19,6.6,19L8,19"/>
+-	
+-		<polyline fill="none" stroke="#000000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-miterlimit="10" points="
+-		9,13 12,10 15,13 	"/>
+-</svg>
++<!-- Phosphor Icons (bold) "archive" - MIT License, (c) 2023 Phosphor Icons -->
++<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 60 60"><g transform="scale(0.234375)" fill="#000000"><path d="M224,44H32A20,20,0,0,0,12,64V88a20,20,0,0,0,16,19.6V192a20,20,0,0,0,20,20H208a20,20,0,0,0,20-20V107.6A20,20,0,0,0,244,88V64A20,20,0,0,0,224,44ZM36,68H220V84H36ZM52,188V108H204v80Zm112-52a12,12,0,0,1-12,12H104a12,12,0,0,1,0-24h48A12,12,0,0,1,164,136Z"/></g></svg>
+diff --git a/gui/theme/portrait_hdpi/images/SVG/NavPanel/files.svg b/gui/theme/portrait_hdpi/images/SVG/NavPanel/files.svg
+index f374797ed..ad9304925 100644
+--- a/gui/theme/portrait_hdpi/images/SVG/NavPanel/files.svg
++++ b/gui/theme/portrait_hdpi/images/SVG/NavPanel/files.svg
+@@ -1,4 +1,3 @@
+ <?xml version="1.0" encoding="utf-8"?>
+-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 60 48">
+-	<path display="inline" fill="#000000" fill-opacity="1" stroke-width="10.91" stroke-linejoin="round" d="M 6,0 C 2.9531499,0.01412534 0.40064867,2.3096126 0.06445312,5.3378906 0.02564227,5.5180954 0,5.7267511 0,6 V 42.603516 C 0,45.593371 2.4066297,48 5.3964844,48 H 54.603516 C 57.593371,48 60,45.593371 60,42.603516 V 11.396484 C 60,8.4066297 57.593371,6 54.603516,6 H 29.091797 L 26.955078,3.6777344 C 24.796504,1.3333817 21.755118,-3.233644e-4 18.568359,0 Z"/>
+-</svg>
++<!-- Phosphor Icons (bold) "folder" - MIT License, (c) 2023 Phosphor Icons -->
++<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 60 60"><g transform="scale(0.234375)" fill="#000000"><path d="M216,68H133.39l-26-29.29a20,20,0,0,0-15-6.71H40A20,20,0,0,0,20,52V200.62A19.41,19.41,0,0,0,39.38,220H216.89A19.13,19.13,0,0,0,236,200.89V88A20,20,0,0,0,216,68ZM44,56H90.61l10.67,12H44ZM212,196H44V92H212Z"/></g></svg>
+diff --git a/gui/theme/portrait_hdpi/images/SVG/NavPanel/files_d.svg b/gui/theme/portrait_hdpi/images/SVG/NavPanel/files_d.svg
+index f9488bc6d..ad9304925 100644
+--- a/gui/theme/portrait_hdpi/images/SVG/NavPanel/files_d.svg
++++ b/gui/theme/portrait_hdpi/images/SVG/NavPanel/files_d.svg
+@@ -1,4 +1,3 @@
+ <?xml version="1.0" encoding="utf-8"?>
+-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 60 48">
+-	<path display="inline" stroke-width="10.91" stroke-linejoin="round" d="M 6,0 A 6,6 0 0 0 0.06445312,5.3378906 C 0.02564227,5.5180954 0,5.7267511 0,6 V 42.603516 C 0,45.593371 2.4066297,48 5.3964844,48 H 54.603516 C 57.593371,48 60,45.593371 60,42.603516 V 11.396484 C 60,8.4066297 57.593371,6 54.603516,6 H 29.091797 L 26.955078,3.6777344 A 11.398782,11.398782 0 0 0 18.568359,0 Z M 6,12 H 54 V 42 H 6 Z"/>
+-</svg>
++<!-- Phosphor Icons (bold) "folder" - MIT License, (c) 2023 Phosphor Icons -->
++<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 60 60"><g transform="scale(0.234375)" fill="#000000"><path d="M216,68H133.39l-26-29.29a20,20,0,0,0-15-6.71H40A20,20,0,0,0,20,52V200.62A19.41,19.41,0,0,0,39.38,220H216.89A19.13,19.13,0,0,0,236,200.89V88A20,20,0,0,0,216,68ZM44,56H90.61l10.67,12H44ZM212,196H44V92H212Z"/></g></svg>
+diff --git a/gui/theme/portrait_hdpi/images/SVG/NavPanel/menu.svg b/gui/theme/portrait_hdpi/images/SVG/NavPanel/menu.svg
+index 8cfce771e..c611cb84a 100644
+--- a/gui/theme/portrait_hdpi/images/SVG/NavPanel/menu.svg
++++ b/gui/theme/portrait_hdpi/images/SVG/NavPanel/menu.svg
+@@ -1,4 +1,3 @@
+ <?xml version="1.0" encoding="utf-8"?>
+-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 54 36">
+-	<path stroke-width="8.22799" stroke-linecap="round" stroke-linejoin="round" d="M 3.0331816,0 C 1.3722628,0 0.03513338,1.338 0.03513338,3 c 0,1.662 1.33712942,3 2.99804822,3 H 51.001952 C 52.662871,6 54,4.662 54,3 54,1.338 52.662871,0 51.001952,0 Z m 0,15 c -1.6609188,0 -2.99804822,1.338 -2.99804822,3 0,1.662 1.33712942,3 2.99804822,3 H 51.001952 C 52.662871,21 54,19.662 54,18 54,16.338 52.662871,15 51.001952,15 Z M 2.9980483,30 C 1.3371294,30 0,31.338 0,33 c 0,1.662 1.3371295,3 2.9980483,3 H 50.966819 c 1.660918,0 2.998048,-1.338 2.998048,-3 0,-1.662 -1.33713,-3 -2.998048,-3 z"/>
+-</svg>
++<!-- Phosphor Icons (bold) "wrench" - MIT License, (c) 2023 Phosphor Icons -->
++<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 60 60"><g transform="scale(0.234375)" fill="#000000"><path d="M230.47,67.5a12,12,0,0,0-19.26-4.32L172.43,99l-12.68-2.72L157,83.57l35.79-38.78a12,12,0,0,0-4.32-19.26A76.07,76.07,0,0,0,88.41,121.64L30.92,174.18a4.68,4.68,0,0,0-.39.38,36,36,0,0,0,50.91,50.91l.38-.39,52.54-57.49A76.05,76.05,0,0,0,230.47,67.5ZM160,148a51.5,51.5,0,0,1-23.35-5.52,12,12,0,0,0-14.26,2.62L64.31,208.66a12,12,0,0,1-17-17l63.55-58.07a12,12,0,0,0,2.62-14.26A51.5,51.5,0,0,1,108,96a52.06,52.06,0,0,1,52-52h.89L135.17,71.87a12,12,0,0,0-2.91,10.65l5.66,26.35a12,12,0,0,0,9.21,9.21l26.35,5.66a12,12,0,0,0,10.65-2.91L212,95.12c0,.3,0,.59,0,.89A52.06,52.06,0,0,1,160,148Z"/></g></svg>
+diff --git a/gui/theme/portrait_hdpi/images/SVG/NavPanel/wipe.svg b/gui/theme/portrait_hdpi/images/SVG/NavPanel/wipe.svg
+index 6686399c7..01c2fba11 100644
+--- a/gui/theme/portrait_hdpi/images/SVG/NavPanel/wipe.svg
++++ b/gui/theme/portrait_hdpi/images/SVG/NavPanel/wipe.svg
+@@ -1,4 +1,3 @@
+ <?xml version="1.0" encoding="utf-8"?>
+-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 54">
+-	<path fill="#000000" d="M 17.646484,0 C 16.921084,-0.01242986 16.218866,0.26756975 15.697266,0.77734375 15.175666,1.2871218 14.877534,1.98539 14.865234,2.71875 c 0,0.07458 -0.02983,0.1464787 -0.08203,0.1992188 C 14.731103,2.9706988 14.659638,3 14.585938,3 H 3.2402344 2.9667969 C 2.1799869,3 1.4255026,3.3163962 0.86914062,3.8789062 0.31277562,4.4414163 2.34493e-8,5.2025469 0,5.9980469 c -0.00142701,1.65512 1.3238975,2.99856 2.9609375,3 0.1536,0 0.2792969,0.12595 0.2792969,0.28125 V 49.302734 c 0,2.5885 2.0744756,4.688854 4.6347656,4.689454 L 40.138672,54 c 1.2293,3e-4 2.407944,-0.494347 3.277344,-1.373047 0.8693,-0.8787 1.357422,-2.0696 1.357422,-3.3125 V 9.2792969 c -0.0026,-0.07194 0.02377,-0.1425825 0.07227,-0.1953125 0.0484,-0.05274 0.114347,-0.083298 0.185547,-0.085937 1.6387,0 2.96805,-1.34322 2.96875,-3 3e-4,-0.79538 -0.310988,-1.5565907 -0.867188,-2.1191407 C 46.576612,3.3163662 45.821856,3 45.035156,3 H 44.773438 33.427734 c -0.128,0.02588 -0.253696,-0.05808 -0.279296,-0.1875 0,-0.74579 -0.292954,-1.4609303 -0.814454,-1.98828125 C 31.812384,0.29686675 31.104788,0 30.367188,0 Z m 0.333985,14.751953 h 0.277343 c 0.737601,0 1.445197,0.296819 1.966797,0.824219 0.5216,0.5273 0.814453,1.242481 0.814453,1.988281 v 21.521485 c 0,0.7706 -0.302796,1.509787 -0.841796,2.054687 -0.539,0.545 -1.26905,0.851563 -2.03125,0.851563 h -0.185547 c -0.7623,0 -1.49235,-0.306563 -2.03125,-0.851563 -0.539,-0.5449 -0.841797,-1.284088 -0.841797,-2.054687 V 17.658203 c 0,-0.7707 0.302797,-1.509687 0.841797,-2.054687 0.5389,-0.5449 1.26895,-0.851563 2.03125,-0.851563 z m 11.867187,0 h 0.185547 c 0.7622,0 1.49235,0.306663 2.03125,0.851563 0.539,0.545 0.841797,1.283987 0.841797,2.054687 v 21.427735 c 0,0.7706 -0.302797,1.509787 -0.841797,2.054687 -0.5389,0.545 -1.26905,0.851563 -2.03125,0.851563 h -0.185547 c -0.7622,0 -1.494303,-0.306563 -2.033203,-0.851563 -0.539,-0.5449 -0.841797,-1.284088 -0.841797,-2.054687 V 17.658203 c 0,-0.7707 0.302797,-1.509687 0.841797,-2.054687 0.5389,-0.5449 1.271003,-0.851563 2.033203,-0.851563 z"/>
+-</svg>
++<!-- Phosphor Icons (bold) "eraser" - MIT License, (c) 2023 Phosphor Icons -->
++<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 60 60"><g transform="scale(0.234375)" fill="#000000"><path d="M216,204H141l86.84-86.84a28,28,0,0,0,0-39.6L186.43,36.19a28,28,0,0,0-39.6,0L28.19,154.82a28,28,0,0,0,0,39.6l30.06,30.07A12,12,0,0,0,66.74,228H216a12,12,0,0,0,0-24ZM163.8,53.16a4,4,0,0,1,5.66,0l41.38,41.38a4,4,0,0,1,0,5.65L160,151l-47-47ZM71.71,204,45.16,177.45a4,4,0,0,1,0-5.65L96,121l47,47-36,36Z"/></g></svg>
+diff --git a/gui/theme/portrait_hdpi/images/SVG/NavPanel/wipe_d.svg b/gui/theme/portrait_hdpi/images/SVG/NavPanel/wipe_d.svg
+index b37d1d6d0..01c2fba11 100644
+--- a/gui/theme/portrait_hdpi/images/SVG/NavPanel/wipe_d.svg
++++ b/gui/theme/portrait_hdpi/images/SVG/NavPanel/wipe_d.svg
+@@ -1,4 +1,3 @@
+ <?xml version="1.0" encoding="utf-8"?>
+-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 54">
+-	<path fill="#000000" d="M 2.96154 8.99837 C 1.3245 8.99693 -0.00142692 7.65402 9.24267e-08 5.9989 C 1.15876e-07 5.2034 0.312563 4.44047 0.868928 3.87796 C 1.42529 3.31545 2.17989 2.99944 2.9667 2.99944 L 3.23966 2.99944 L 14.5862 2.99944 C 14.6599 2.99944 14.7307 2.96981 14.7828 2.91708 C 14.835 2.86434 14.8643 2.79282 14.8643 2.71824 C 14.8766 1.98488 15.1765 1.2865 15.6981 0.776722 C 16.2197 0.266948 16.9202 -0.0124564 17.6456 -2.65452e-05 L 30.3676 -2.65452e-05 C 31.1052 -2.65452e-05 31.8127 0.296237 32.3343 0.823589 C 32.8558 1.35094 33.1489 2.06618 33.1489 2.81197 C 33.1745 2.94139 33.299 3.02532 33.427 2.99944 L 44.7735 2.99944 L 45.0346 2.99944 C 45.8213 2.99944 46.5757 3.3155 47.1319 3.87804 C 47.6881 4.44059 48.0003 5.20352 48 5.9989 L 48 5.9989 C 47.9993 7.65568 46.6707 8.99837 45.032 8.99837 C 44.9608 9.00101 44.8936 9.03211 44.8452 9.08485 C 44.7967 9.13758 44.7709 9.20763 44.7735 9.27957 L 44.7735 49.314 C 44.7735 50.5569 44.2851 51.7489 43.4158 52.6276 C 42.5464 53.5063 41.3673 53.9999 40.138 53.9996 L 7.87514 53.9915 C 5.31485 53.9909 3.23966 51.8922 3.23966 49.3037 L 3.23966 9.27957 C 3.23966 9.12427 3.11514 8.99837 2.96154 8.99837 Z M 37.913 8.99837 L 10.1002 8.99837 C 9.85429 8.99837 9.61848 9.09712 9.44461 9.27291 C 9.27075 9.44869 9.17307 9.68711 9.17307 9.9357 L 9.17307 47.0541 C 9.17307 47.5718 9.58815 47.9914 10.1002 47.9914 L 37.913 47.9914 C 38.1589 47.9914 38.3947 47.8927 38.5686 47.7169 C 38.7424 47.5411 38.8401 47.3027 38.8401 47.0541 L 38.8401 9.9357 C 38.8401 9.68711 38.7424 9.44869 38.5686 9.27291 C 38.3947 9.09712 38.1589 8.99837 37.913 8.99837 Z M 15.1065 39.0868 L 15.1065 17.6582 C 15.1065 16.8875 15.4093 16.1485 15.9483 15.6035 C 16.4872 15.0586 17.2182 14.7525 17.9805 14.7525 L 18.2586 14.7525 C 18.9962 14.7525 19.7037 15.0487 20.2253 15.5761 C 20.7469 16.1034 21.0399 16.8187 21.0399 17.5645 L 21.0399 39.0868 C 21.0399 39.8574 20.7371 40.5965 20.1981 41.1414 C 19.6591 41.6864 18.9281 41.9925 18.1659 41.9925 L 17.9805 41.9925 C 17.2182 41.9925 16.4872 41.6864 15.9483 41.1414 C 15.4093 40.5965 15.1065 39.8574 15.1065 39.0868 Z M 26.9733 39.0868 L 26.9733 17.6582 C 26.9733 16.8875 27.2761 16.1485 27.8151 15.6035 C 28.354 15.0586 29.0851 14.7525 29.8473 14.7525 L 30.0327 14.7525 C 30.7949 14.7525 31.526 15.0586 32.0649 15.6035 C 32.6039 16.1485 32.9067 16.8875 32.9067 17.6582 L 32.9067 39.0868 C 32.9067 39.8574 32.6039 40.5965 32.0649 41.1414 C 31.526 41.6864 30.7949 41.9925 30.0327 41.9925 L 29.8473 41.9925 C 29.0851 41.9925 28.354 41.6864 27.8151 41.1414 C 27.2761 40.5965 26.9733 39.8574 26.9733 39.0868 Z"/>
+-</svg>
++<!-- Phosphor Icons (bold) "eraser" - MIT License, (c) 2023 Phosphor Icons -->
++<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 60 60"><g transform="scale(0.234375)" fill="#000000"><path d="M216,204H141l86.84-86.84a28,28,0,0,0,0-39.6L186.43,36.19a28,28,0,0,0-39.6,0L28.19,154.82a28,28,0,0,0,0,39.6l30.06,30.07A12,12,0,0,0,66.74,228H216a12,12,0,0,0,0-24ZM163.8,53.16a4,4,0,0,1,5.66,0l41.38,41.38a4,4,0,0,1,0,5.65L160,151l-47-47ZM71.71,204,45.16,177.45a4,4,0,0,1,0-5.65L96,121l47,47-36,36Z"/></g></svg>
+diff --git a/gui/theme/portrait_hdpi/pages/advanced.xml b/gui/theme/portrait_hdpi/pages/advanced.xml
+index 936a8874a..55f0b4189 100644
+--- a/gui/theme/portrait_hdpi/pages/advanced.xml
++++ b/gui/theme/portrait_hdpi/pages/advanced.xml
+@@ -7,13 +7,9 @@
+ 				<action function="set">aroma_help=0</action>
+ 			</action>
+ 
+-			<text style="caption">
+-				<placement x="%gl_text_x%" y="%row0_a_y%"/>
+-				<text>{@listbox_group_main}</text>
+-			</text>
+-
+ 			<listbox style="group_list">
+-				<placement x="0" y="%row1_1a_y%" w="%screen_w%" h="%files_np_w%"/>
++				<placement x="0" y="%row0_a_y%" w="%screen_w%" h="%adv_list1_h%"/>
++				<legend text="{@listbox_group_main}" font="caption"/>
+ 				<listitem name="{@mount_btn}">
+ 					<icon res="mount_list"/>
+ 					<action function="page">mount</action>
+@@ -35,28 +31,9 @@
+ 				</listitem>
+ 			</listbox>
+ 
+-			<text style="caption">
+-				<placement x="%gl_text_x%" y="%row4_3_y%"/>
+-				<text>{@listbox_group_additions}</text>
+-			</text>
+-
+ 			<listbox style="group_list">
+-				<placement x="0" y="%row5_1_y%" w="%screen_w%" h="%adv_additions_h%"/>
+-				<listitem name="{@reflash_twrp}">
+-					<icon res="wrench"/>
+-					<condition var1="fox_branch" op="&gt;=" var2="11"/>
+-					<condition var1="tw_has_boot_slots" var2="1"/>
+-					<condition var1="tw_has_repack_tools" var2="1"/>
+-					<condition var1="fox_disable_reflash_current" op="!=" var2="1"/>
+-					<action function="set">tw_repack_kernel=0</action>
+-					<action function="set">tw_back=advanced</action>
+-					<action function="set">tw_action=reflashtwrp</action>
+-					<action function="set">tw_text1={@reflash_twrp}</action>
+-					<action function="set">tw_action_text1={@reflashing_twrp}</action>
+-					<action function="set">tw_complete_text1={@reflash_twrp_complete}</action>
+-					<action function="set">tw_slider_text={@swipe_to_confirm}</action>
+-					<action function="page">confirm_action</action>
+-				</listitem>
++				<placement x="0" y="%adv_list2_y%" w="%screen_w%" h="%adv_additions_h%"/>
++				<legend text="{@listbox_group_additions}" font="caption"/>
+ 				<listitem name="Magisk Manager">
+ 					<condition var1="fileexists" var2="%magisk_path%"/>
+ 					<condition var1="no_magisk" op="!=" var2="1"/>
+@@ -99,17 +76,6 @@
+ 					<icon res="apps_box"/>
+ 					<action function="page">apps_load</action>
+ 				</listitem>
+-				<listitem name="{@copy_log_btn}">
+-					<icon res="overview"/>
+-					<action function="set">tw_back=advanced</action>
+-					<action function="set">tw_action=copylog</action>
+-					<action function="set">tw_text1={@copy_log_confirm}</action>
+-					<action function="set">tw_action_text1={@copy_log_btn}</action>
+-					<action function="set">tw_action_text2={@copying_log}</action>
+-					<action function="set">tw_complete_text1={@copy_log_complete}</action>
+-					<action function="set">tw_slider_text={@swipe_to_confirm}</action>
+-					<action function="page">confirm_action</action>
+-				</listitem>
+ 				<listitem name="{@cust_oth}">
+ 					<icon res="other"/>
+ 					<action function="page">fox_other_additions</action>
+@@ -417,13 +383,9 @@
+ 
+ 			<!-- fox_modules_confirm located in install.xml -->
+ 
+-			<text style="caption">
+-				<placement x="%gl_text_x%" y="%row1_1_y%"/>
+-				<text>Magisk</text>
+-			</text>
+-
+ 			<listbox style="group_list">
+-				<placement x="0" y="%row1_2_y%" w="%screen_w%" h="%bl_h2%"/>
++				<placement x="0" y="%nib_fm_y1%" w="%screen_w%" h="%nib_fm_h1%"/>
++				<legend text="Magisk" font="caption"/>
+ 				<listitem name="{@module_install} Magisk %magisk_ver%">
+ 					<icon res="archive"/>
+ 					<action function="page">mod_magisk</action>
+@@ -434,13 +396,9 @@
+ 				</listitem>
+ 			</listbox>
+ 
+-			<text style="caption">
+-				<placement x="%gl_text_x%" y="%row3_1a_y%"/>
+-				<text>{@cust_oth}</text>
+-			</text>
+-
+ 			<listbox style="group_list">
+-				<placement x="0" y="%row3_2a_y%" w="%screen_w%" h="%bl_h4%"/>
++				<placement x="0" y="%nib_fm_y2%" w="%screen_w%" h="%nib_fm_h2%"/>
++				<legend text="{@cust_oth}" font="caption"/>
+ 				<listitem name="{@module_of_set}">
+ 					<condition var1="fileexists" var2="/FFiles/OF_backup_settings/OF_backup_settings.zip"/>
+ 					<icon res="archive"/>
+@@ -608,7 +566,35 @@
+ 
+ 		<page name="fox_other_additions">
+ 			<listbox style="group_list">
+-				<placement x="0" y="%ab_h%" w="%screen_w%" h="%files_np_w%"/>
++				<placement x="0" y="%nib_fm_y1%" w="%screen_w%" h="%nib_fm_h2%"/>
++				<legend text="tools" font="caption"/>
++				<listitem name="{@reflash_twrp}">
++					<condition var1="fox_disable_reflash_current" op="!=" var2="1"/>
++					<icon res="wrench"/>
++					<condition var1="fox_branch" op="&gt;=" var2="11"/>
++					<condition var1="tw_has_boot_slots" var2="1"/>
++					<condition var1="tw_has_repack_tools" var2="1"/>
++					<condition var1="fox_disable_reflash_current" op="!=" var2="1"/>
++					<action function="set">tw_repack_kernel=0</action>
++					<action function="set">tw_back=advanced</action>
++					<action function="set">tw_action=reflashtwrp</action>
++					<action function="set">tw_text1={@reflash_twrp}</action>
++					<action function="set">tw_action_text1={@reflashing_twrp}</action>
++					<action function="set">tw_complete_text1={@reflash_twrp_complete}</action>
++					<action function="set">tw_slider_text={@swipe_to_confirm}</action>
++					<action function="page">confirm_action</action>
++				</listitem>
++				<listitem name="{@copy_log_btn}">
++					<icon res="overview"/>
++					<action function="set">tw_back=advanced</action>
++					<action function="set">tw_action=copylog</action>
++					<action function="set">tw_text1={@copy_log_confirm}</action>
++					<action function="set">tw_action_text1={@copy_log_btn}</action>
++					<action function="set">tw_action_text2={@copying_log}</action>
++					<action function="set">tw_complete_text1={@copy_log_complete}</action>
++					<action function="set">tw_slider_text={@swipe_to_confirm}</action>
++					<action function="page">confirm_action</action>
++				</listitem>
+ 				<listitem name="{@decrypt_data_btn}">
+ 					<condition var1="tw_is_fbe" op="!=" var2="1"/>
+ 					<condition var1="tw_is_encrypted" var2="1"/>
+@@ -746,12 +732,8 @@
+ 				<action function="set">tw_sdpart_file_system=ext4</action>
+ 			</button>
+ 
+-			<text style="caption">
+-				<placement x="%center_x%" y="%slider_text_y%" placement="5"/>
+-				<text>{@swipe_part_sd}</text>
+-			</text>
+-
+-			<slider style="slider_action">
++<slider style="slider_action">
++	<holdtext text="{@swipe_part_sd}"/>
+ 				<placement x="%center_x%" y="%slider_y%" placement="5"/>
+ 				<action function="set">tw_back=partsdcard</action>
+ 				<action function="set">tw_action=partitionsd</action>
+@@ -886,13 +868,9 @@
+ 				<text>{@adb_sideload_btn}</text>
+ 			</text>
+ 
+-			<text style="caption">
+-				<placement x="%gl_text_x%" y="%row2_1a_y%"/>
+-				<text>{@adb_sideload_hdr}</text>
+-			</text>
+-
+-			<listbox style="settingslist_group">
+-				<placement x="0" y="%row2_2a_y%" w="%screen_w%" h="%options_list_num_group%"/>
++			<listbox style="nib_checklist">
++				<placement x="0" y="%nib_sl_y%" w="%screen_w%" h="%nib_sl_h%"/>
++				<legend text="sideload options" font="caption"/>
+ 				<listitem name="{@sideload_wipe_dalvik_chk}">
+ 					<data variable="tw_wipe_dalvik"/>
+ 				</listitem>
+@@ -933,12 +911,8 @@
+ 				<text>{@sideload_usage}</text>
+ 			</text>
+ 
+-			<text style="caption">
+-				<placement x="%center_x%" y="%slider_text_y%" placement="5"/>
+-				<text>{@swipe_to_sideload}</text>
+-			</text>
+-
+-			<slider style="slider_action">
++<slider style="slider_action">
++	<holdtext text="{@swipe_to_sideload}"/>
+ 				<placement x="%center_x%" y="%slider_y%" placement="5"/>
+ 				<action function="set">tw_back=advanced</action>
+ 				<action function="set">tw_action=adbsideload</action>
+@@ -991,12 +965,8 @@
+ 				<text>{@fix_contexts_note3}</text>
+ 			</text>
+ 
+-			<text style="caption">
+-				<placement x="%center_x%" y="%slider_text_y%" placement="5"/>
+-				<text>{@swipe_to_fix_contexts}</text>
+-			</text>
+-
+-			<slider style="slider_action">
++<slider style="slider_action">
++	<holdtext text="{@swipe_to_fix_contexts}"/>
+ 				<placement x="%center_x%" y="%slider_y%" placement="5"/>
+ 				<action function="set">tw_back=fox_other_additions</action>
+ 				<action function="set">tw_action=fixcontexts</action>
+diff --git a/gui/theme/portrait_hdpi/pages/anywhere.xml b/gui/theme/portrait_hdpi/pages/anywhere.xml
+index 6a0e9dc45..cf5136c12 100644
+--- a/gui/theme/portrait_hdpi/pages/anywhere.xml
++++ b/gui/theme/portrait_hdpi/pages/anywhere.xml
+@@ -34,42 +34,11 @@
+ 				<condition var1="lock_info" var2="1"/>
+ 				<font resource="info"/>
+ 				<placement x="%center_x%" y="%row3_2_y%" placement="4"/>
+-				<text>{@cpu_temp} | %tw_battery_charge%</text>
++				<text>%tw_battery_charge%</text>
+ 			</text>
+ 
+-			<text style="text_body1_dark">
+-				<condition var1="lock_btn" var2="0"/>
+-				<condition var1="real_gestures_enable" var2="1"/>
+-				<placement x="%center_x%" y="%slider_y_l%" placement="5"/>
+-				<text>{@swipe_up_to_unlock}</text>
+-			</text>
+-
+-			<gesture>
+-				<condition var1="lock_btn" var2="0"/>
+-				<condition var1="real_gestures_enable" var2="1"/>
+-				<placement x="0" y="%unlock_gest_y%" w="%screen_w%" h="144"/>
+-				<fill color="#00000000"/>
+-				<settings side="0" sense="300" />
+-				<action function="overlay"/>
+-			</gesture>
+-
+-			<text style="caption">
+-				<condition var1="lock_btn" var2="0"/>
+-				<condition var1="real_gestures_enable" op="!=" var2="1"/>
+-				<placement x="%center_x%" y="%slider_text_y_l%" placement="5"/>
+-				<text>{@swipe_to_unlock}</text>
+-			</text>
+-
+-			<slider style="slider_action">
+-				<condition var1="lock_btn" var2="0"/>
+-				<condition var1="real_gestures_enable" op="!=" var2="1"/>
+-				<placement x="%center_x%" y="%slider_y_l%" placement="5"/>
+-				<action function="overlay"/>
+-			</slider>
+-
+ 
+ 			<button style="btn_raised_hl">
+-				<condition var1="lock_btn" var2="1"/>
+ 				<placement x="%center_x%" y="%slider_y%" placement="4"/>
+ 				<text>{@lockscreen_unlock}</text>
+ 				<action function="overlay"/>
+diff --git a/gui/theme/portrait_hdpi/pages/backup.xml b/gui/theme/portrait_hdpi/pages/backup.xml
+index a9d3d2dcb..7fa3bc500 100644
+--- a/gui/theme/portrait_hdpi/pages/backup.xml
++++ b/gui/theme/portrait_hdpi/pages/backup.xml
+@@ -43,14 +43,9 @@
+ 				<text>{@backup_short_hdr}</text>
+ 			</text>
+ 
+-			<text style="text_ab_title">
+-				<placement x="%col1_x%" y="%row1_2_y%" placement="2"/>
+-				<text>%tw_storage_display_name%</text>
+-			</text>
+-
+-			<text style="text_ab_subtitle">
+-				<placement x="%col1_x%" y="%row1_2_y%"/>
+-				<text>{@part_free}: %tw_storage_free_size%{@mbyte}</text>
++			<text style="caption">
++				<placement x="%col1_x_indent%" y="%nib_bk_sub_y%"/>
++				<text>%tw_storage_display_name% · %tw_storage_free_size%{@mbyte} {@part_free}</text>
+ 			</text>
+ 
+ 			<button style="actionbar">
+@@ -116,62 +111,66 @@
+ 				<image resource="actionbar_storage"/>
+ 			</image>
+ 
++			<!-- nib style: name and partitions as outlined groups -->
++			<image>
++				<placement x="40" y="%nib_bk_name_y%"/>
++				<image resource="nib_box_name"/>
++			</image>
++			<fill color="%background%">
++				<placement x="72" y="%nib_bk_name_legend_y%" w="%nib_legend_w2%" h="60"/>
++			</fill>
+ 			<text style="caption">
+-				<placement x="%gl_text_x%" y="%row2_1a_y%"/>
+-				<text>{@name}</text>
++				<placement x="%nib_legend2_cx%" y="%nib_bk_name_y%" placement="4"/>
++				<text>name</text>
+ 			</text>
+ 
+ 			<input>
+-				<placement x="%col1_x%" y="%row2_2a_y%" w="%input_w%" h="%input_height%"/>
++				<placement x="%gl_text_x_in%" y="%nib_bk_input_y%" w="%nib_input_w%" h="%input_height%"/>
+ 				<cursor color="%transparent%" hasfocus="0" width="0"/>
+ 				<data name="tw_backup_name"/>
+ 				<restrict disable="1"/>
+ 				<text>%tw_backup_name%</text>
+ 			</input>
+ 
+-			<fill color="%linecolor%">
+-				<condition var1="tw_fileexists" var2="0"/>
+-				<condition var1="tw_backup_name" op="!=" var2="{@auto_gen}"/>
+-				<placement x="%col1_x%" y="%row2_3a_y%" w="%input_w%" h="%input_line_height%" placement="1"/>
+-			</fill>
+-
+-			<fill color="%linecolor%">
+-				<condition var1="tw_backup_name" var2="{@auto_gen}"/>
+-				<placement x="%col1_x%" y="%row2_3a_y%" w="%input_w%" h="%input_line_height%" placement="1"/>
+-			</fill>
+-
+ 			<fill color="%text_fail%">
+ 				<condition var1="tw_fileexists" var2="1"/>
+ 				<condition var1="tw_backup_name" op="!=" var2="{@auto_gen}"/>
+-				<placement x="%col1_x%" y="%row2_3a_y%" w="%input_w%" h="%input_line_height%" placement="1"/>
++				<placement x="%col1_x%" y="%nib_bk_err_y%" w="%nib_input_w%" h="%input_line_height%" placement="1"/>
+ 			</fill>
+ 
+ 			<text style="text_input_fail">
+ 				<condition var1="tw_fileexists" var2="1"/>
+ 				<condition var1="tw_backup_name" op="!=" var2="{@auto_gen}"/>
+-				<placement x="%col1_x%" y="%row2_3a_y%"/>
++				<placement x="%gl_text_x_in%" y="%nib_bk_err_y%"/>
+ 				<text>{@backup_name_exists}</text>
+ 			</text>
+ 
+ 			<button style="menu_btn">
+ 				<condition var1="tw_backup_name" op="!=" var2="{@auto_gen}"/>
+-				<placement x="%col1_x%" y="%row2_1a_y%" w="%input_w%" h="%mb_h_hide%"/>
++				<placement x="40" y="%nib_bk_name_y%" w="1000" h="170"/>
+ 				<action function="page">backupname</action>
+ 			</button>
+ 
+ 			<button style="menu_btn">
+ 				<condition var1="tw_backup_name" var2="{@auto_gen}"/>
+-				<placement x="%col1_x" y="%row2_1a_y%" w="%input_w%" h="%mb_h_hide%"/>
++				<placement x="40" y="%nib_bk_name_y%" w="1000" h="170"/>
+ 				<action function="page">backupname_auto</action>
+ 			</button>
+ 
++			<image>
++				<placement x="40" y="%nib_bk_parts_y%"/>
++				<image resource="nib_box_parts"/>
++			</image>
++			<fill color="%background%">
++				<placement x="72" y="%nib_bk_parts_legend_y%" w="%nib_legend_w3%" h="60"/>
++			</fill>
+ 			<text style="caption">
+-				<placement x="%gl_text_x%" y="%row3_1a_y%"/>
+-				<text>{@partitions}</text>
++				<placement x="%nib_legend3_cx%" y="%nib_bk_parts_y%" placement="4"/>
++				<text>partitions</text>
+ 			</text>
+ 
+ 			<partitionlist>
+-				<placement x="0" y="%row3_2a_y%" w="%screen_w%" h="%part_list_btns_h%"/>
++				<placement x="56" y="%nib_bk_plist_y%" w="968" h="%nib_bk_plist_h%"/>
+ 				<data name="tw_backup_list"/>
+ 				<listtype name="backup_total"/>
+ 			</partitionlist>
+@@ -204,12 +203,8 @@
+ 				<action function="set">tw_backup_list=%tw_backup_list_quick%</action>
+ 			</button>
+ 
+-			<text style="caption">
+-				<placement x="%center_x%" y="%slider_text_y%" placement="5"/>
+-				<text>{@swipe_backup}</text>
+-			</text>
+-
+-			<slider style="slider_action">
++<slider style="slider_action">
++	<holdtext text="{@swipe_backup}"/>
+ 				<condition var1="tw_backup_name" op="!=" var2="{@auto_gen}"/>
+ 				<placement x="%center_x%" y="%slider_y%" placement="5"/>
+ 				<action function="set">tw_filecheck=%tw_backups_folder%/%tw_backup_name%</action>
+@@ -219,6 +214,7 @@
+ 			</slider>
+ 
+ 			<slider style="slider_action">
++				<holdtext text="{@swipe_backup}"/>
+ 				<condition var1="tw_backup_name" var2="{@auto_gen}"/>
+ 				<placement x="%center_x%" y="%slider_y%" placement="5"/>
+ 				<action function="page">backup_run</action>
+@@ -670,15 +666,15 @@
+ 				<text>{@backup_short_hdr}</text>
+ 			</text>
+ 
+-			<text style="text_ab_subtitle">
++			<text style="caption">
+ 				<condition var1="tw_cancel_backup" op="!=" var2="1"/>
+-				<placement x="%col1_x%" y="%row1_2_y%"/>
++				<placement x="%col1_x_indent%" y="%nib_done_sub_y%"/>
+ 				<text>{@backup_complete}</text>
+ 			</text>
+ 
+-			<text style="text_ab_subtitle">
++			<text style="caption">
+ 				<condition var1="tw_cancel_backup" var2="1"/>
+-				<placement x="%col1_x%" y="%row1_2_y%"/>
++				<placement x="%col1_x_indent%" y="%nib_done_sub_y%"/>
+ 				<text>{@backup_cancel}</text>
+ 			</text>
+ 
+diff --git a/gui/theme/portrait_hdpi/pages/files.xml b/gui/theme/portrait_hdpi/pages/files.xml
+index c4b4fc068..316701fee 100644
+--- a/gui/theme/portrait_hdpi/pages/files.xml
++++ b/gui/theme/portrait_hdpi/pages/files.xml
+@@ -47,9 +47,10 @@
+ 			<template name="navbar_console"/>
+ 			<template name="navbar_back_classic"/>
+ 			
++			<!-- nib style: the top bar is a drop-down sheet - one line across the bottom curving up at the ends -->
+ 			<image>
+-				<placement x="48" y="%search_bar_bg_y%" />
+-				<image resource="search_bar_bg"/>
++				<placement x="0" y="%nib_topsheet_y%" />
++				<image resource="nib_sheet_bottom"/>
+ 			</image>
+ 
+ 			<fill color="%background%">
+@@ -1766,12 +1767,8 @@
+ 				<text>%tw_fm_text3%</text>
+ 			</text>
+ 
+-			<text style="caption">
+-				<placement x="%center_x%" y="%slider_text_y%" placement="5"/>
+-				<text>{@swipe_to_confirm}</text>
+-			</text>
+-			
+-			<slider style="slider_action">
++<slider style="slider_action">
++	<holdtext text="{@swipe_to_confirm}"/>
+ 				<placement x="%center_x%" y="%slider_y%" placement="5"/>
+ 				<action function="set">tw_terminal_location=%tw_file_location1%</action>
+ 				<action function="page">filemanageraction</action>
+@@ -1867,12 +1864,8 @@
+ 				<text>{@arc_lvl} %tw_pack_lvl%</text>
+ 			</text>
+ 			
+-			<text style="caption">
+-				<placement x="%center_x%" y="%slider_text_y%" placement="5"/>
+-				<text>{@swipe_to_confirm}</text>
+-			</text>
+-			
+-			<slider style="slider_action">
++<slider style="slider_action">
++	<holdtext text="{@swipe_to_confirm}"/>
+ 				<placement x="%center_x%" y="%slider_y%" placement="5"/>
+ 				<action function="set">tw_terminal_location=%tw_file_location1%</action>
+ 				<action function="page">archive_cmd</action>
+@@ -2156,15 +2149,15 @@
+ 				<text>{@fm_hdr}</text>
+ 			</text>
+ 
+-			<text style="text_ab_subtitle">
++			<text style="caption">
+ 				<condition var1="of_is_batch" op="!=" var2="1"/>
+-				<placement x="%col1_x%" y="%row1_2_y%"/>
++				<placement x="%col1_x_indent%" y="%nib_done_sub_y%"/>
+ 				<text>{@fm_complete}</text>
+ 			</text>
+ 			
+-			<text style="text_ab_subtitle">
++			<text style="caption">
+ 				<condition var1="of_is_batch" var2="1"/>
+-				<placement x="%col1_x%" y="%row1_2_y%"/>
++				<placement x="%col1_x_indent%" y="%nib_done_sub_y%"/>
+ 				<text>{@batch_progress}: %of_batch_done%/%of_batch_count%</text>
+ 			</text>
+ 
+diff --git a/gui/theme/portrait_hdpi/pages/install.xml b/gui/theme/portrait_hdpi/pages/install.xml
+index 8787a8e04..0644d2c1c 100644
+--- a/gui/theme/portrait_hdpi/pages/install.xml
++++ b/gui/theme/portrait_hdpi/pages/install.xml
+@@ -3,49 +3,35 @@
+ 	<pages>
+ 		<page name="flash_confirm">
+ 			<template name="base_ex"/>
+-
+ 			<text style="text_ab_title">
+ 				<placement x="%col1_x_indent%" y="%ab_bc_y%"/>
+ 				<text>{@install_zip_hdr}</text>
+ 			</text>
+ 
+-			<text style="text_ab_title">
+-				<placement x="%col1_x%" y="%row1_2_y%" placement="2"/>
+-				<text>{@queue_hdr}</text>
+-			</text>
+-
+-			<text style="text_ab_subtitle">
+-				<placement x="%col1_x%" y="%row1_2_y%"/>
+-				<text>{@zip_queue_count}</text>
+-			</text>
+-
++			<!-- nib style: the zip as an outlined group with its name set into the line -->
++			<image>
++				<placement x="40" y="%nib_zipbox_y%"/>
++				<image resource="nib_box_info"/>
++			</image>
++			<fill color="%background%">
++				<placement x="72" y="%nib_zipbox_legend_y%" w="%nib_legend_w%" h="60"/>
++			</fill>
+ 			<text style="caption">
+-				<placement x="%gl_text_x%" y="%row2_1a_y%"/>
+-				<text>{@file}</text>
++				<placement x="127" y="%nib_zipbox_y%" placement="4"/>
++				<text>zip</text>
+ 			</text>
+-
+ 			<text style="text_body1">
+-				<placement x="%gl_text_x%" y="%row2_2a_y%"/>
++				<placement x="%gl_text_x_in%" y="%nib_zip_name_y%"/>
+ 				<text>%tw_file%</text>
+ 			</text>
+-
+ 			<text style="caption">
+-				<placement x="%gl_text_x%" y="%row3_1a_y%"/>
+-				<text>{@folder}</text>
+-			</text>
+-
+-			<text style="text_body1">
+-				<placement x="%gl_text_x%" y="%row3_2a_y%"/>
++				<placement x="%gl_text_x_in%" y="%nib_zip_dir_y%"/>
+ 				<text>%tw_zip_location%</text>
+ 			</text>
+ 
+-			<text style="caption">
+-				<placement x="%gl_text_x%" y="%row4_1a_y%"/>
+-				<text>{@options_hdr}</text>
+-			</text>
+-
+-			<listbox style="settingslist">
+-				<placement x="0" y="%row4_2a_y%" w="%screen_w%" h="%options_list_num%"/>
++<listbox style="nib_checklist">
++				<placement x="0" y="%nib_opts_y%" w="%screen_w%" h="%nib_opts_h%"/>
++				<legend text="options" font="caption"/>
+ 				<listitem name="{@install_reboot_chk}">
+ 					<condition var1="tw_reboot_system" var2="1"/>
+ 					<data variable="tw_install_reboot"/>
+@@ -111,10 +97,14 @@
+ 				<action function="page">queueview</action>
+ 			</button>
+ 
+-			<button style="btn_raised_hl">
++<image>
++				<placement x="%nib_queue_x%" y="%nib_queue_btn_y%" placement="4"/>
++				<image resource="nib_pill_fill"/>
++			</image>
++			<button style="nib_pill_btn">
+ 				<condition var1="tw_zip_queue_count" op="&lt;" var2="10"/>
+-				<placement x="%btn_raised_right_x%" y="%row_btn2_y%" placement="1"/>
+-				<text>{@zip_add_queue}</text>
++				<placement x="%nib_queue_x%" y="%nib_queue_btn_y%" placement="4"/>
++				<text>Queue</text>
+ 				<action function="set">tw_zip_location_tmp=%tw_file_location1%</action>
+ 				<action function="set">location_input_tmp=%tw_file_location1%</action>
+ 				<action function="set">sp_back=add_zip</action>
+@@ -129,12 +119,8 @@
+ 				<action function="page">%install_back%</action>
+ 			</button>
+ 
+-			<text style="caption">
+-				<placement x="%center_x%" y="%slider_text_y%" placement="5"/>
+-				<text>{@swipe_to_install}</text>
+-			</text>
+-
+-			<slider style="slider_action">
++<slider style="slider_action">
++	<holdtext text="{@swipe_to_install}"/>
+ 				<placement x="%center_x%" y="%slider_y%" placement="5"/>
+ 				<action function="flash">flash_zip</action>
+ 			</slider>
+@@ -249,13 +235,8 @@
+ 				</listitem>
+ 			</listbox>
+ 
+-			<text style="caption">
+-				<condition var1="tw_fileexists" var2="1"/>
+-				<placement x="%center_x%" y="%slider_text_y%" placement="5"/>
+-				<text>{@swipe_to_install}</text>
+-			</text>
+-
+-			<slider style="slider_action">
++<slider style="slider_action">
++	<holdtext text="{@swipe_to_install}"/>
+ 				<condition var1="tw_fileexists" var2="1"/>
+ 				<placement x="%center_x%" y="%slider_y%" placement="5"/>
+ 				<action function="flash">flash_zip</action>
+@@ -503,6 +484,7 @@
+ 			</button>
+ 
+ 			<slider style="slider_action">
++				<holdtext text="{@swipe_to_install_img}"/>
+ 				<placement x="%center_x%" y="%slider_y%" placement="5"/>
+ 				<action function="page">flash_image</action>
+ 			</slider>
+@@ -693,7 +675,7 @@
+ 			</text>
+ 
+ 			<text style="text_ab_subtitle">
+-				<placement x="%col1_x%" y="%row1_2_y%"/>
++				<placement x="%nib_right_x%" y="%row1_2_y%" placement="3"/>
+ 				<text>%tw_zip_index% {@of} %qcount_temp%</text>
+ 			</text>
+ 
+diff --git a/gui/theme/portrait_hdpi/pages/restore.xml b/gui/theme/portrait_hdpi/pages/restore.xml
+index 835b6ec8c..e60e9b72f 100644
+--- a/gui/theme/portrait_hdpi/pages/restore.xml
++++ b/gui/theme/portrait_hdpi/pages/restore.xml
+@@ -18,7 +18,7 @@
+ 			<fileselector style="fileselector_b">
+ 				<condition var1="list_font" var2="1"/>
+ 				<condition var1="of_backup_empty" op="!=" var2="1"/>
+-				<placement x="0" y="%ab_h%" w="%fileselector_width%" h="%files_np_w%"/>
++				<placement x="0" y="%nib_bk_list_y%" w="%fileselector_width%" h="%nib_bk_list_h%"/>
+ 				<sort name="tw_gui_sort_order"/>
+ 				<icon folder="bkp_icon" file="bkp_icon" />
+ 				<filter folders="1" files="1" nav="0" extn=".ab"/>
+@@ -31,7 +31,7 @@
+ 			<fileselector style="fileselector_s">
+ 				<condition var1="list_font" op="!=" var2="1"/>
+ 				<condition var1="of_backup_empty" op="!=" var2="1"/>
+-				<placement x="0" y="%ab_h%" w="%fileselector_width%" h="%files_np_w%"/>
++				<placement x="0" y="%nib_bk_list_y%" w="%fileselector_width%" h="%nib_bk_list_h%"/>
+ 				<sort name="tw_gui_sort_order"/>
+ 				<icon folder="bkp_icon_small" file="bkp_icon_small" />
+ 				<filter folders="1" files="1" nav="0" extn=".ab"/>
+@@ -45,6 +45,12 @@
+ 			<template name="ab_main"/>
+ 			<template name="base_nav_basic"/>
+ 
++			<!-- nib style: header as a drop-down sheet -->
++			<image>
++				<placement x="0" y="%nib_bk_sheet_y%" />
++				<image resource="nib_sheet_bottom"/>
++			</image>
++
+ 			<text style="text_ab_subtitle">
+ 				<placement x="%center_x%" y="%ab_bc_double_d_y%" placement="5"/>
+ 				<text>%tw_storage_display_name% (%tw_storage_free_size%{@mbyte})</text>
+@@ -395,16 +401,6 @@
+ 				<text>{@restore_hdr}</text>
+ 			</text>
+ 
+-			<text style="text_ab_title">
+-				<placement x="%col1_x%" y="%row1_2_y%" placement="2"/>
+-				<text>{@restore_backup_hdr}</text>
+-			</text>
+-
+-			<text style="text_ab_subtitle_lim">
+-				<placement x="%col1_x%" y="%row1_2_y%"/>
+-				<text>%tw_restore_name%</text>
+-			</text>
+-
+ 			<button style="actionbar">
+ 				<placement x="%ab_btn2_x%" y="%ab_y%" placement="4"/>
+ 				<action function="set">tw_back=restore_select</action>
+@@ -432,45 +428,55 @@
+ 				<image resource="actionbar_delete"/>
+ 			</image>
+ 
++			<!-- nib style: backup as an outlined group with its name set into the line -->
++			<image>
++				<placement x="40" y="%nib_zipbox_y%"/>
++				<image resource="nib_box_info"/>
++			</image>
++			<fill color="%background%">
++				<placement x="72" y="%nib_zipbox_legend_y%" w="%nib_legend_w3%" h="60"/>
++			</fill>
+ 			<text style="caption">
+-				<placement x="%gl_text_x%" y="%row2_1a_y%"/>
+-				<text>{@restore_backup_date}</text>
++				<placement x="%nib_legend3_cx%" y="%nib_zipbox_y%" placement="4"/>
++				<text>backup</text>
+ 			</text>
+-
+ 			<text style="text_body1">
+-				<placement x="%gl_text_x%" y="%row2_2a_y%"/>
+-				<text>%tw_restore_file_date%</text>
++				<placement x="%gl_text_x_in%" y="%nib_zip_name_y%"/>
++				<text>%tw_restore_name%</text>
+ 			</text>
+-
+ 			<text style="caption">
+-				<placement x="%gl_text_x%" y="%row3_1a_y%"/>
+-				<text>{@options_hdr}</text>
++				<placement x="%gl_text_x_in%" y="%nib_zip_dir_y%"/>
++				<text>%tw_restore_file_date%</text>
+ 			</text>
+ 
+-			<listbox style="settingslist_group">
+-				<placement x="0" y="%row3_2a_y%" w="%screen_w%" h="%lb_group_l1%"/>
+-				<listitem name="{@restore_enable_digest_chk}">
++			<listbox style="nib_checklist">
++				<placement x="0" y="%nib_opts_y%" w="%screen_w%" h="%nib_rs_opts_h%"/>
++				<legend text="options" font="caption"/>
++				<listitem name="Verify checksums first">
+ 					<data variable="tw_skip_digest_check"/>
+ 				</listitem>
+ 			</listbox>
+ 
++			<image>
++				<placement x="40" y="%nib_rs_parts_y%"/>
++				<image resource="nib_box_rparts"/>
++			</image>
++			<fill color="%background%">
++				<placement x="72" y="%nib_rs_parts_legend_y%" w="%nib_legend_w3%" h="60"/>
++			</fill>
+ 			<text style="caption">
+-				<placement x="%gl_text_x%" y="%row4_3_y%"/>
+-				<text>{@partitions}</text>
++				<placement x="%nib_legend3_cx%" y="%nib_rs_parts_y%" placement="4"/>
++				<text>partitions</text>
+ 			</text>
+ 
+ 			<partitionlist>
+-				<placement x="0" y="%row5_1_y%" w="%screen_w%" h="%restore_part%"/>
++				<placement x="56" y="%nib_rs_plist_y%" w="968" h="%nib_rs_plist_h%"/>
+ 				<data name="tw_restore_list" selectedlist="tw_restore_selected"/>
+ 				<listtype name="restore"/>
+ 			</partitionlist>
+ 
+-			<text style="caption">
+-				<placement x="%center_x%" y="%slider_text_y%" placement="5"/>
+-				<text>{@swipe_restore}</text>
+-			</text>
+-
+-			<slider style="slider_action">
++<slider style="slider_action">
++	<holdtext text="{@swipe_restore}"/>
+ 				<placement x="%center_x%" y="%slider_y%" placement="5"/>
+ 				<action function="page">restore_run</action>
+ 			</slider>
+@@ -582,12 +588,8 @@
+ 				<text>{@del_backup_confirm2}</text>
+ 			</text>
+ 
+-			<text style="caption">
+-				<placement x="%center_x%" y="%slider_text_y%" placement="5"/>
+-				<text>{@swipe_delete}</text>
+-			</text>
+-
+-			<slider style="slider_action">
++<slider style="slider_action">
++	<holdtext text="{@swipe_delete}"/>
+ 				<placement x="%center_x%" y="%slider_y%" placement="5"/>
+ 				<action function="set">tw_action_text1={@deleting_backup}</action>
+ 				<action function="set">tw_complete_text1={@backup_deleted}</action>
+@@ -669,12 +671,8 @@
+ 				<text>%tw_backup_rename%</text>
+ 			</text>
+ 
+-			<text style="caption">
+-				<placement x="%center_x%" y="%slider_text_y%" placement="5"/>
+-				<text>{@swipe_to_rename}</text>
+-			</text>
+-
+-			<slider style="slider_action">
++<slider style="slider_action">
++	<holdtext text="{@swipe_to_rename}"/>
+ 				<placement x="%center_x%" y="%slider_y%" placement="5"/>
+ 				<action function="page">restore_action_page</action>
+ 			</slider>
+@@ -729,8 +727,8 @@
+ 				<text>{@restore_hdr}</text>
+ 			</text>
+ 
+-			<text style="text_ab_subtitle">
+-				<placement x="%col1_x%" y="%row1_2_y%"/>
++			<text style="caption">
++				<placement x="%col1_x_indent%" y="%nib_done_sub_y%"/>
+ 				<text>%tw_complete_text1%</text>
+ 			</text>
+ 
+diff --git a/gui/theme/portrait_hdpi/pages/rmmanager.xml b/gui/theme/portrait_hdpi/pages/rmmanager.xml
+index 6bf904493..d1f401cd3 100644
+--- a/gui/theme/portrait_hdpi/pages/rmmanager.xml
++++ b/gui/theme/portrait_hdpi/pages/rmmanager.xml
+@@ -402,12 +402,8 @@
+ 					<text>%ft_mm_name%</text>
+ 				</text>
+ 
+-				<text style="caption">
+-					<placement x="%center_x%" y="%slider_text_y%" placement="5"/>
+-					<text>{@swipe_delete}</text>
+-				</text>
+-
+-				<slider style="slider_action">
++<slider style="slider_action">
++	<holdtext text="{@swipe_delete}"/>
+ 					<placement x="%center_x%" y="%slider_y%" placement="5"/>
+ 					<action function="ftls">touch "%rmm_file%/remove" &amp;&amp; twrp xset mmodule_remove=1</action>
+ 					<action function="page">module_actions</action>
+diff --git a/gui/theme/portrait_hdpi/pages/settings.xml b/gui/theme/portrait_hdpi/pages/settings.xml
+index db8278496..abe788b62 100644
+--- a/gui/theme/portrait_hdpi/pages/settings.xml
++++ b/gui/theme/portrait_hdpi/pages/settings.xml
+@@ -5,9 +5,8 @@
+ 		<page name="settings">
+ 			<listbox style="group_list">
+ 				<placement x="0" y="%ab_h%" w="%screen_w%" h="%bl_fullscreen_h%"/>
+-				<iconsize w="216" h="168" padding="24"/>
+ 				<listitem name="{@settings_general}">
+-					<icon res="bs_btn_set_global"/>
++					<icon res="wrench"/>
+ 					<action function="set">general_back=settings</action>
+ 					<action function="page">ext_general</action>
+ 				</listitem>
+@@ -15,57 +14,57 @@
+ 				<listitem name="{@fox_ota_lite}">
+ 					<condition var1="of_no_miui_features" op="!=" var2="1"/>
+ 					<condition var1="of_no_ota_menu" op="!=" var2="1"/>
+-					<icon res="bs_btn_set_ota"/>
++					<icon res="restart"/>
+ 					<action function="page">fox_ota</action>
+ 				</listitem>
+ 				<listitem name="{@fox_ota_lite}">
+ 					<condition var1="of_no_miui_features" var2="1"/>
+ 					<condition var1="of_ab_device" op="!=" var2="1"/>
+ 					<condition var1="of_no_ota_menu" op="!=" var2="1"/>
+-					<icon res="bs_btn_set_ota"/>
++					<icon res="restart"/>
+ 					<action function="page">fox_ota_lite</action>
+ 				</listitem>
+ 				<listitem name="{@settings_ui}">
+-					<icon res="bs_btn_set_custom"/>
++					<icon res="style"/>
+ 					<action function="page">ext_custom_reset</action>
+ 				</listitem>
+ 				<listitem name="{@enter_password_cptn}">
+ 					<condition var1="tw_is_encrypted" var2="1"/>
+ 					<condition var1="tw_is_decrypted" var2="0"/>
+-					<icon res="bs_btn_set_secure"/>
++					<icon res="key"/>
+ 					<action function="overlay">pass_error</action>
+ 				</listitem>
+ 				<listitem name="{@enter_password_cptn}">
+ 					<condition var1="tw_is_encrypted" var2="1"/>
+ 					<condition var1="tw_is_decrypted" var2="1"/>
+-					<icon res="bs_btn_set_secure"/>
++					<icon res="key"/>
+ 					<action function="page">pass_select</action>
+ 				</listitem>
+ 				<listitem name="{@enter_password_cptn}">
+ 					<condition var1="tw_is_encrypted" var2="0"/>
+-					<icon res="bs_btn_set_secure"/>
++					<icon res="key"/>
+ 					<action function="page">pass_select</action>
+ 				</listitem>
+ 				<listitem name="{@settings_screen}">
+-					<icon res="bs_btn_set_screen"/>
++					<icon res="mobile"/>
+ 					<action function="page">ext_screen</action>
+ 				</listitem>
+ 				<listitem name="{@vibration_hdr}">
+-					<icon res="bs_btn_set_vibro"/>
++					<icon res="gesture"/>
+ 					<condition var1="tw_disable_haptics" op="!=" var2="1"/>
+ 					<action function="page">ext_vibrate</action>
+ 				</listitem>
+ 				<listitem name="{@backup_hdr}">
+-					<icon res="bs_btn_restore"/>
++					<icon res="backup"/>
+ 					<action function="set">backup_back=settings</action>
+ 					<action function="page">ext_backup</action>
+ 				</listitem>
+ 				<listitem name="{@settings_time}">
+-					<icon res="bs_btn_set_regional"/>
++					<icon res="calendar_add_on"/>
+ 					<action function="page">ext_time</action>
+ 				</listitem>
+ 				<listitem name="{@about_hdr}">
+-					<icon res="bs_btn_set_about"/>
++					<icon res="info"/>
+ 					<action function="page">about</action>
+ 				</listitem>
+ 			</listbox>
+@@ -237,13 +236,9 @@
+ 				<text>{@mount_hdr}</text>
+ 			</text>
+ 
+-			<text style="caption">
+-				<placement x="%gl_text_x%" y="%row2_1_y%"/>
+-				<text>{@options_hdr}</text>
+-			</text>
+-
+ 			<listbox style="settingslist_group">
+-				<placement x="0" y="%row2_2_y%" w="%screen_w%" h="%lb_group_l10%"/>
++				<placement x="0" y="570" w="%screen_w%" h="1300"/>
++				<legend text="{@options_hdr}" font="caption"/>
+ 				<listitem name="{@mount_sys_ro_chk}">
+ 					<icon res="checkbox_true"/>
+ 					<condition var1="tw_mount_system_ro" op="!=" var2="0"/>
+@@ -306,33 +301,23 @@
+ 				</listitem>
+ 			</listbox>
+ 			
+-			<text style="caption">
+-				<placement x="%gl_text_x%" y="%row1_1_y%"/>
+-				<text>{@perf_conf_mode}</text>
+-			</text>
+-			
+-			<text style="text_body1">
+-				<condition var1="fox_boot_performance_check" var2="1"/>
+-				<placement x="%col1_x_caption%" y="%row1_2_y%"/>
+-				<text>{@perf_conf_high}</text>
+-			</text>
+-			
+-			<text style="text_body1">
+-				<condition var1="fox_boot_powersave_check" var2="1"/>
+-				<placement x="%col1_x_caption%" y="%row1_2_y%"/>
+-				<text>{@perf_conf_batt}</text>
+-			</text>
+-			
+-			<text style="text_body1">
+-				<condition var1="fox_boot_balance_check" var2="1"/>
+-				<placement x="%col1_x_caption%" y="%row1_2_y%"/>
+-				<text>{@perf_conf_balance}</text>
+-			</text>
+-
+-			<button style="menu_btn">
+-				<placement x="%gl_text_x%" y="%row1_1_y%" w="%input_w%" h="%mb_h_hide%"/>
+-				<action function="page">ext_gov</action>
+-			</button>
++			<!-- nib: performance mode as a one-row group with a legend -->
++			<listbox style="group_list">
++				<placement x="0" y="%row1_1_y%" w="%screen_w%" h="250"/>
++				<legend text="{@perf_conf_mode}" font="caption"/>
++				<listitem name="{@perf_conf_high}">
++					<condition var1="fox_boot_performance_check" var2="1"/>
++					<action function="page">ext_gov</action>
++				</listitem>
++				<listitem name="{@perf_conf_batt}">
++					<condition var1="fox_boot_powersave_check" var2="1"/>
++					<action function="page">ext_gov</action>
++				</listitem>
++				<listitem name="{@perf_conf_balance}">
++					<condition var1="fox_boot_balance_check" var2="1"/>
++					<action function="page">ext_gov</action>
++				</listitem>
++			</listbox>
+ 			
+ 			<action>
+ 				<condition var1="tw_busy" var2="0"/>
+@@ -414,25 +399,17 @@
+ 				<text>{@pass_page_block_inf2}</text>
+ 			</text>
+ 
+-			<text style="caption">
+-				<placement x="%gl_text_x%" y="%row4_2_y%"/>
+-				<text>ADB</text>
+-			</text>
+-
+ 			<listbox style="settingslist_group">
+-				<placement x="0" y="%row4_3_y%" w="%screen_w%" h="%lb_group_l1%"/>
++				<placement x="0" y="%row4_2_y%" w="%screen_w%" h="260"/>
++				<legend text="ADB" font="caption"/>
+ 				<listitem name="{@run_adb_startup}">
+ 					<data variable="adb_startup"/>
+ 				</listitem>
+ 			</listbox>
+ 
+-			<text style="caption">
+-				<placement x="%gl_text_x%" y="%row5_3a_y%"/>
+-				<text>{@pass_page_select}</text>
+-			</text>
+-
+ 			<listbox style="group_list">
+-				<placement x="0" y="%row6_1a_y%" w="%screen_w%" h="%bl_h4%"/>
++				<placement x="0" y="%row5_3a_y%" w="%screen_w%" h="%bl_h4%"/>
++				<legend text="{@pass_page_select}" font="caption"/>
+ 				<listitem name="{@pass_classic}">
+ 					<icon res="keyboard"/>
+ 					<action function="set">pass_new_1=</action>
+@@ -678,26 +655,18 @@
+ 				<action function="overlay">dialog_reset_average</action>
+ 			</button>
+ 
+-			<text style="caption">
+-				<placement x="%gl_text_x%" y="%row3_1_y%"/>
+-				<text>{@settings_backup_name}</text>
+-			</text>
+-
+ 			<listbox style="radiobox_group">
+-				<placement x="0" y="%row3_2_y%" w="%screen_w%" h="%lb_group_l3%"/>
++				<placement x="0" y="%row3_1_y%" w="%screen_w%" h="440"/>
++				<legend text="{@settings_backup_name}" font="caption"/>
+ 				<data name="auto_generate"/>
+ 				<listitem name="{@settings_backup_name_user}">2</listitem>
+ 				<listitem name="{@settings_backup_name_auto}">1</listitem>
+ 				<listitem name="{@settings_backup_name_auto_hide}">0</listitem>
+ 			</listbox>
+ 
+-			<text style="caption">
+-				<placement x="%gl_text_x%" y="%row5_2a_y%"/>
+-				<text>{@cust_oth}</text>
+-			</text>
+-
+ 			<listbox style="settingslist_group">
+-				<placement x="0" y="%row5_3a_y%" w="%screen_w%" h="%lb_group_l7%"/>
++				<placement x="0" y="%row5_2a_y%" w="%screen_w%" h="%lb_group_l7%"/>
++				<legend text="{@cust_oth}" font="caption"/>
+ 				<listitem name="{@enable_backup_comp_chk}">
+ 					<data variable="tw_use_compression"/>
+ 				</listitem>
+@@ -745,13 +714,9 @@
+ 				<text>{@settings_time}</text>
+ 			</text>
+ 
+-			<text style="caption">
+-				<placement x="%gl_text_x%" y="%row1_1_y%"/>
+-				<text>{@sel_tz_list}</text>
+-			</text>
+-
+ 			<listbox style="radiobox_group">
+-				<placement x="0" y="%row1_2_y%" w="%screen_w%" h="%lb_group_l7%"/>
++				<placement x="0" y="%row1_1_y%" w="%screen_w%" h="%lb_group_l7%"/>
++				<legend text="{@sel_tz_list}" font="caption"/>
+ 				<data name="tw_time_zone_guisel"/>
+ 				<listitem name="{@utcm11}">BST11;BDT</listitem>
+ 				<listitem name="{@utcm10}">HST10;HDT</listitem>
+@@ -779,13 +744,9 @@
+ 				<listitem name="{@utcp12}">NZST-12;NZDT</listitem>
+ 			</listbox>
+ 
+-			<text style="caption">
+-				<placement x="%gl_text_x%" y="%row5_2a_y%"/>
+-				<text>{@options_cptn}</text>
+-			</text>
+-
+ 			<listbox style="settingslist_group">
+-				<placement x="0" y="%row5_3a_y%" w="%screen_w%" h="%lb_group_l2%"/>
++				<placement x="0" y="%row5_2a_y%" w="%screen_w%" h="350"/>
++				<legend text="{@options_cptn}" font="caption"/>
+ 				<listitem name="{@use_dst_chk}">
+ 					<data variable="tw_time_zone_guidst"/>
+ 				</listitem>
+@@ -1322,13 +1283,9 @@
+ 				<text>{@reboot_to_take_effect}</text>
+ 			</text>
+ 
+-			<text style="caption">
+-				<placement x="%gl_text_x%" y="%row1_3_y%"/>
+-				<text>{@perf_conf_mode}</text>
+-			</text>
+-
+-			<listbox style="listbox">
+-				<placement x="0" y="%row2_1_y%" w="%screen_w%" h="%lb_l3%"/>
++			<listbox style="radiobox_group">
++				<placement x="0" y="%row1_3_y%" w="%screen_w%" h="%lb_l3%"/>
++				<legend text="{@perf_conf_mode}" font="caption"/>
+ 				<listitem name="{@perf_conf_high}">
+ 					<data variable="fox_boot_performance_check"/>
+ 				</listitem>
+diff --git a/gui/theme/portrait_hdpi/pages/templates/base.xml b/gui/theme/portrait_hdpi/pages/templates/base.xml
+index 1c3cc3235..d5d07311a 100644
+--- a/gui/theme/portrait_hdpi/pages/templates/base.xml
++++ b/gui/theme/portrait_hdpi/pages/templates/base.xml
+@@ -59,13 +59,13 @@
+ 			
+ 			<text style="text_ab_title">
+ 				<condition var1="tw_operation_status" op="!=" var2="0"/>
+-				<placement x="%col1_x%" y="%row1_2_y%" placement="2"/>
++				<placement x="%col1_x_indent%" y="%row1_2_y%" placement="2"/>
+ 				<text>{@failed}</text>
+ 			</text>
+ 
+ 			<text style="text_ab_title">
+ 				<condition var1="tw_operation_status" var2="0"/>
+-				<placement x="%col1_x%" y="%row1_2_y%" placement="2"/>
++				<placement x="%col1_x_indent%" y="%row1_2_y%" placement="2"/>
+ 				<text>{@successful}</text>
+ 			</text>
+ 
+@@ -78,13 +78,26 @@
+ 				<action function="page">rebootcheck</action>
+ 			</button>
+ 
++			<!-- nib style: the log sits in an outlined group with its name in the line -->
++			<image>
++				<placement x="24" y="%nib_logbox_y%"/>
++				<image resource="nib_logbox"/>
++			</image>
++			<fill color="%background%">
++				<placement x="64" y="%nib_logbox_legend_y%" w="%nib_legend_w%" h="60"/>
++			</fill>
++			<text style="caption">
++				<placement x="119" y="%nib_logbox_y%" placement="4"/>
++				<text>log</text>
++			</text>
++
+ 			<console>
+-				<placement x="%col1_x%" y="%console_y%" w="%console_width%" h="%console_action_height%"/> 
++				<placement x="%nib_log_x%" y="%console_y%" w="%nib_log_w%" h="%nib_log_h%"/> 
+ 				<condition var1="use_fixed_font" var2="0"/>
+ 			</console>
+ 			
+ 			<console>
+-				<placement x="%col1_x%" y="%console_y%" w="%console_width%" h="%console_action_height%"/> 
++				<placement x="%nib_log_x%" y="%console_y%" w="%nib_log_w%" h="%nib_log_h%"/> 
+ 				<condition var1="use_fixed_font" var2="1"/>
+ 				<font resource="fixed"/>
+ 			</console>
+@@ -102,10 +115,13 @@
+ 
+         <template name="base_nav_basic">
+ 			<template name="statusbarinfo"/>
++			<!-- nib style: bottom bar is a sheet - white, one line across the top curving down at the ends -->
++			<fill color="%background%">
++				<placement x="0" y="%nib_sheet_y%" w="%screen_w%" h="400"/>
++			</fill>
+ 			<image>
+-				<condition var1="floating_panel" var2="1"/>
+-				<placement x="%nav_panel_x%" y="%nav_panel_y%"/>
+-				<image resource="nav_bg" />
++				<placement x="0" y="%nib_sheet_y%"/>
++				<image resource="nib_sheet_top" />
+ 			</image>
+ 
+ 			<fill color="%cards_bg%">
+@@ -115,26 +131,26 @@
+ 
+ 			<image>
+ 				<condition var1="nav_panel_id" var2="0"/>
+-				<placement x="%np_pill_x1%" y="%np_pill_y%" />
+-				<image resource="nav_pill"/>
++				<placement x="0" y="%nib_sheet_y%"/>
++				<image resource="nib_tab_left"/>
+ 			</image>
+ 
+ 			<image>
+ 				<condition var1="nav_panel_id" var2="1"/>
+-				<placement x="%np_pill_x2%" y="%np_pill_y%" />
+-				<image resource="nav_pill"/>
++				<placement x="270" y="%nib_sheet_y%"/>
++				<image resource="nib_tab_mid"/>
+ 			</image>
+ 
+ 			<image>
+ 				<condition var1="nav_panel_id" var2="2"/>
+-				<placement x="%np_pill_x3%" y="%np_pill_y%" />
+-				<image resource="nav_pill"/>
++				<placement x="540" y="%nib_sheet_y%"/>
++				<image resource="nib_tab_mid"/>
+ 			</image>
+ 
+ 			<image>
+ 				<condition var1="nav_panel_id" var2="3"/>
+-				<placement x="%np_pill_x4%" y="%np_pill_y%"/>
+-				<image resource="nav_pill"/>
++				<placement x="810" y="%nib_sheet_y%"/>
++				<image resource="nib_tab_right"/>
+ 			</image>
+ 			
+ 			<image>
+diff --git a/gui/theme/portrait_hdpi/pages/templates/templates.xml b/gui/theme/portrait_hdpi/pages/templates/templates.xml
+index 9dd03df74..081cf72bc 100644
+--- a/gui/theme/portrait_hdpi/pages/templates/templates.xml
++++ b/gui/theme/portrait_hdpi/pages/templates/templates.xml
+@@ -814,23 +814,37 @@
+ 				<text>{@decrypt}</text>
+ 			</text>
+ 
+-			<image>
+-				<placement x="%col1_x%" y="%row2_1a_y%"/>
+-				<image resource="icon_info"/>
+-			</image>
+-
++			<!-- nib style: the PIN / password as an outlined pill with its label set into the line -->
+ 			<text style="text_body2_hl">
+-				<placement x="%col1_x_indent%" y="%row2_1a_y%"/>
++				<placement x="%center_x%" y="%row2_1a_y%" placement="5"/>
+ 				<text>{@encrypt_data_part}</text>
+ 			</text>
+-			
+-			<text style="caption_hl">
+-				<placement x="%col1_x_caption%" y="%row2_3a_y%"/>
+-				<text>{@decrypt_data_enter_pass}</text>
++
++			<image>
++				<placement x="40" y="%nib_dc_box_y%"/>
++				<image resource="nib_box_pin"/>
++			</image>
++			<fill color="%background%">
++				<condition var1="tw_crypto_pwtype" var2="3"/>
++				<placement x="72" y="%nib_dc_legend_y%" w="%nib_legend_w%" h="60"/>
++			</fill>
++			<text style="caption">
++				<condition var1="tw_crypto_pwtype" var2="3"/>
++				<placement x="127" y="%nib_dc_box_y%" placement="4"/>
++				<text>pin</text>
++			</text>
++			<fill color="%background%">
++				<condition var1="tw_crypto_pwtype" op="!=" var2="3"/>
++				<placement x="72" y="%nib_dc_legend_y%" w="%nib_legend_w3%" h="60"/>
++			</fill>
++			<text style="caption">
++				<condition var1="tw_crypto_pwtype" op="!=" var2="3"/>
++				<placement x="%nib_legend3_cx%" y="%nib_dc_box_y%" placement="4"/>
++				<text>password</text>
+ 			</text>
+ 
+ 			<input>
+-				<placement x="%col1_x_caption%" y="%row3_1a_y%" w="%input_backup_w%" h="%input_height%"/>
++				<placement x="%gl_text_x_in%" y="%nib_dc_input_y%" w="%nib_dc_input_w%" h="%input_height%"/>
+ 				<text>%tw_crypto_display%</text>
+ 				<data name="tw_crypto_password" mask="*" maskvariable="tw_crypto_display"/>
+ 				<restrict minlen="1" maxlen="254"/>
+@@ -839,7 +853,7 @@
+ 
+ 			<input>
+ 				<condition var1="of_show_pass" var2="1"/>
+-				<placement x="%col1_x_caption%" y="%row3_1a_y%" w="%input_backup_w%" h="%input_height%"/>
++				<placement x="%gl_text_x_in%" y="%nib_dc_input_y%" w="%nib_dc_input_w%" h="%input_height%"/>
+ 				<text>%tw_crypto_password%</text>
+ 				<data name="tw_crypto_password"/>
+ 				<cursor color="%transparent%" hasfocus="0" width="0"/>
+@@ -848,24 +862,15 @@
+ 			</input>
+ 			
+ 			<button>
+-				<placement x="%ab_btn1_x%" y="%row3_2_y%" placement="4"/>
++				<placement x="%nib_dc_eye_x%" y="%nib_dc_eye_y%" placement="4"/>
+ 				<image resource="actionbar_show"/>
+ 				<action function="set">of_show_pass=1</action>
+ 			</button>
+ 
+-			<fill color="%accent%">
+-				<condition var1="tw_password_fail" op="!=" var2="1"/>
+-				<placement x="%col1_x_caption%" y="%row3_2a_y%" w="%input_backup_w%" h="%input_line_height%" placement="1"/>
+-			</fill>
+-
+-			<fill color="%text_fail%">
+-				<condition var1="tw_password_fail" var2="1"/>
+-				<placement x="%col1_x_caption%" y="%row3_2a_y%" w="%input_backup_w%" h="%input_line_height%" placement="1"/>
+-			</fill>
+ 
+ 			<text style="text_input_fail">
+ 				<condition var1="tw_password_fail" var2="1"/>
+-				<placement x="%col1_x_caption%" y="%row3_2a_y%"/>
++				<placement x="%center_x%" y="%nib_dc_fail_y%" placement="5"/>
+ 				<text>{@restore_dec_fail}</text>
+ 			</text>
+ 			
+@@ -905,11 +910,8 @@
+ 				<action function="page">decrypt_redirect</action>
+ 			</action>
+ 
+-			<action>
+-				<touch key="back"/>
+-				<action function="set">tw_page_done=1</action>
+-				<action function="page">decrypt_redirect</action>
+-			</action>
++			<!-- nib (MP01): the Back key sits right under the screen; brushing it skipped unlocking
++			     without a word. Back now does nothing here (Home still skips, on purpose). -->
+ 		</template>
+ 
+ 		<template name="checksum_base">
+diff --git a/gui/theme/portrait_hdpi/pages/universal.xml b/gui/theme/portrait_hdpi/pages/universal.xml
+index 358622e75..84a7dfd25 100644
+--- a/gui/theme/portrait_hdpi/pages/universal.xml
++++ b/gui/theme/portrait_hdpi/pages/universal.xml
+@@ -114,13 +114,8 @@
+ 				<text>{@swipe_reboot}</text>
+ 			</text>
+ 
+-			<text style="caption">
+-				<condition var1="tw_action_param" var2="poweroff"/>
+-				<placement x="%center_x%" y="%slider_text_y%" placement="5"/>
+-				<text>{@swipe_power_off}</text>
+-			</text>
+-
+-			<slider style="slider_action">
++<slider style="slider_action">
++	<holdtext text="{@swipe_power_off}"/>
+ 				<placement x="%center_x%" y="%slider_y%" placement="5"/>
+ 				<action function="set">need_reboot=1</action>
+ 				<action function="set">tw_reboot_param=%tw_action_param%</action>
+diff --git a/gui/theme/portrait_hdpi/pages/wipe.xml b/gui/theme/portrait_hdpi/pages/wipe.xml
+index b8899de32..ab44e77c0 100644
+--- a/gui/theme/portrait_hdpi/pages/wipe.xml
++++ b/gui/theme/portrait_hdpi/pages/wipe.xml
+@@ -15,20 +15,24 @@
+ 			<template name="navbar_back_classic"/>
+ 			<template name="tabs"/>
+ 			
+-			<button style="tab_btn_hl">
+-				<placement x="156" y="%tab_btn_y%" w="360" h="84"/>
++			<image>
++				<placement x="156" y="%tab_btn_y%"/>
++				<image resource="nib_seg_outline"/>
++			</image>
++			<image>
++				<placement x="156" y="%tab_btn_y%"/>
++				<image resource="nib_seg_sel"/>
++			</image>
++			<button style="nib_seg_btn_sel">
++				<placement x="156" y="%tab_btn_y%" w="384" h="100"/>
+ 				<text>{@wipe_hdr}</text>
+ 			</button>
+-
+-			<button style="tab_btn">
+-				<placement x="564" y="%tab_btn_y%" w="360" h="84"/>
++			<button style="nib_seg_btn">
++				<placement x="540" y="%tab_btn_y%" w="384" h="100"/>
+ 				<text>{@format_data_hdr}</text>
++				<action function="set">tw_hide_kb=1</action>
+ 				<action function="page">formatdata</action>
+ 			</button>
+-			
+-			<image style="tab">
+-				<placement x="180" y="%tab_title_h%" placement="2"/>
+-			</image>
+ 
+ 			<text style="text_ab_title">
+ 				<placement x="%center_x%" y="%ab_bc_y%" placement="5"/>
+@@ -46,12 +50,8 @@
+ 				<listtype name="wipe"/>
+ 			</partitionlist>
+ 
+-			<text style="caption">
+-				<placement x="%center_x%" y="%slider_text_np_y%" placement="5"/>
+-				<text>{@swipe_wipe}</text>
+-			</text>
+-
+-			<slider style="slider_action">
++<slider style="slider_action">
++	<holdtext text="{@swipe_wipe}"/>
+ 				<placement x="%center_x%" y="%slider_np_y%" placement="5"/>
+ 				<action function="set">tw_back=wipe</action>
+ 				<action function="set">tw_action=wipe</action>
+@@ -92,20 +92,24 @@
+ 			<template name="statusbarinfo"/>
+ 			<template name="tabs"/>
+ 			
+-			<button style="tab_btn">
+-				<placement x="156" y="%tab_btn_y%" w="360" h="84"/>
++			<image>
++				<placement x="156" y="%tab_btn_y%"/>
++				<image resource="nib_seg_outline"/>
++			</image>
++			<image>
++				<placement x="540" y="%tab_btn_y%"/>
++				<image resource="nib_seg_sel"/>
++			</image>
++			<button style="nib_seg_btn">
++				<placement x="156" y="%tab_btn_y%" w="384" h="100"/>
+ 				<text>{@wipe_hdr}</text>
++				<action function="set">tw_hide_kb=0</action>
+ 				<action function="page">wipe</action>
+ 			</button>
+-
+-			<button style="tab_btn_hl">
+-				<placement x="564" y="%tab_btn_y%" w="360" h="84"/>
++			<button style="nib_seg_btn_sel">
++				<placement x="540" y="%tab_btn_y%" w="384" h="100"/>
+ 				<text>{@format_data_hdr}</text>
+ 			</button>
+-			
+-			<image style="tab">
+-				<placement x="588" y="%tab_title_h%" placement="2"/>
+-			</image>
+ 
+ 			<text style="text_ab_title">
+ 				<placement x="%center_x%" y="%ab_bc_y%" placement="5"/>
+@@ -164,6 +168,7 @@
+ 				<text>%tw_confirm_formatdata%</text>
+ 				<data name="tw_confirm_formatdata"/>
+ 				<restrict minlen="3" maxlen="3" allow="yes"/>
++				<action function="set">tw_hide_kb=0</action>
+ 				<action function="page">formatdata_confirm</action>
+ 			</input>
+ 
+@@ -175,11 +180,13 @@
+ 
+ 			<action>
+ 				<touch key="home"/>
++				<action function="set">tw_hide_kb=0</action>
+ 				<action function="page">wipe</action>
+ 			</action>
+ 
+ 			<action>
+ 				<touch key="back"/>
++				<action function="set">tw_hide_kb=0</action>
+ 				<action function="page">wipe</action>
+ 			</action>
+ 		</page>
+@@ -198,6 +205,7 @@
+ 
+ 			<action>
+ 				<condition var1="tw_confirm_formatdata" op="!=" var2="yes"/>
++				<action function="set">tw_hide_kb=1</action>
+ 				<action function="page">formatdata</action>
+ 			</action>
+ 		</page>
+@@ -220,12 +228,8 @@
+ 				<text>%tw_text2%</text>
+ 			</text>
+ 
+-			<text style="caption">
+-				<placement x="%center_x%" y="%slider_text_y%" placement="5"/>
+-				<text>%tw_slider_text%</text>
+-			</text>
+-
+-			<slider style="slider_action">
++<slider style="slider_action">
++	<holdtext text="%tw_slider_text%"/>
+ 				<placement x="%center_x%" y="%slider_y%" placement="5"/>
+ 				<action function="page">wipe_action_page</action>
+ 			</slider>
+@@ -292,8 +296,8 @@
+ 				<text>{@wipe_hdr}</text>
+ 			</text>
+ 
+-			<text style="text_ab_subtitle">
+-				<placement x="%col1_x%" y="%row1_2_y%"/>
++			<text style="caption">
++				<placement x="%col1_x_indent%" y="%nib_done_sub_y%"/>
+ 				<text>%tw_complete_text1%</text>
+ 			</text>
+ 
+@@ -476,7 +480,8 @@
+ 					<condition var1="tw_partition_mount_point" var2="/data"/>
+ 					<placement x="%btn_raised_right_x%" y="%row_btn_y%" placement="1"/>
+ 					<text>{@format_data_btn}</text>
+-					<action function="page">formatdata</action>
++					<action function="set">tw_hide_kb=1</action>
++				<action function="page">formatdata</action>
+ 				</button>
+ 
+ 				<button style="btn_raised">
+@@ -584,13 +589,8 @@
+ 					<listitem name="F2FS">f2fs<condition var1="tw_partition_f2fs" var2="1"/></listitem>
+ 				</listbox>
+ 
+-				<text style="caption">
+-					<condition var1="tw_action_new_file_system" op="!=" var2="_"/>
+-					<placement x="%center_x%" y="%slider_text_y%" placement="5"/>
+-					<text>{@swipe_change_fs}</text>
+-				</text>
+-
+-				<slider style="slider_action">
++<slider style="slider_action">
++	<holdtext text="{@swipe_change_fs}"/>
+ 					<condition var1="tw_action_new_file_system" op="!=" var2="_"/>
+ 					<placement x="%center_x%" y="%slider_y%" placement="5"/>
+ 					<action function="set">tw_back=refreshfilesystem</action>
+diff --git a/gui/theme/portrait_hdpi/resources/images.xml b/gui/theme/portrait_hdpi/resources/images.xml
+index 1d8dec09f..cfd8681e7 100644
+--- a/gui/theme/portrait_hdpi/resources/images.xml
++++ b/gui/theme/portrait_hdpi/resources/images.xml
+@@ -12,18 +12,29 @@
+         <image name="cursor" filename="Default/Other/cursor" retainaspect="1"/>
+ 
+         <!-- TODO: create variables -->
+-		<shape name="btn_raised" w="%btn_w%" h="%btn_h%" radius="-1" color="%neutral_light%" />
+-		<shape name="btn_raised_hl" w="%btn_w%" h="%btn_h%" radius="-1" color="%accent%" />
++		<shape name="btn_raised" w="%btn_w%" h="%btn_h%" radius="-1" stroke="5" color="#000000" />
++		<shape name="btn_raised_hl" w="%btn_w%" h="%btn_h%" radius="-1" stroke="5" color="#000000" />
+ 		<shape name="btn_flat_qw" w="%btn_half_w%" h="%btn_h%" radius="-1" stroke="3" color="#666666"/>
+ 
+ 		<shape name="btn_raised_warn" w="%btn_w%" h="%btn_h%" radius="-1" color="#E51C23" />
+-		<shape name="nav_empty" w="200" h="168" color="#00000000"/>
+-		<shape name="nav_hl" color="#B8B8B842" radius="36" w="200" h="168"/>
+-		<shape name="nb_gesture_line" w="210" h="7" color="%text%" radius="-1" />
++		<shape name="nav_empty" w="262" h="300" color="#00000000"/>
++		<shape name="nav_hl" color="#00000000" radius="40" w="262" h="300"/>
++		<shape name="nb_gesture_line" w="210" h="7" color="#00000000" radius="-1" />
+ 		<shape name="search_bar_bg" color="%cards_bg%" radius="36" w="984" h="260" />
+-		<shape name="nav_pill" color="%accent%" radius="-1" w="%np_pill_w%" h="%np_pill_h%" />
++		<shape name="nav_pill" color="%accent%" radius="40" w="%np_pill_w%" h="%np_pill_h%" />
+ 
+-		<shape name="power_card" color="%cards_bg%" radius="32" w="324" h="294" />
++		<shape name="nib_pill_outline" color="#000000" radius="-1" stroke="5" w="300" h="130" />
++		<shape name="nib_pill_fill" color="#FFFFFF" radius="-1" w="300" h="130" />
++		<shape name="nib_logbox" color="#000000" radius="40" stroke="5" w="1032" h="%nib_logbox_h%" />
++		<shape name="nib_box_name" color="#000000" radius="40" stroke="5" w="1000" h="170" />
++		<shape name="nib_box_parts" color="#000000" radius="40" stroke="5" w="1000" h="%nib_bk_parts_h%" />
++		<shape name="nib_box_rparts" color="#000000" radius="40" stroke="5" w="1000" h="%nib_rs_parts_h%" />
++		<shape name="nib_box_pin" color="#000000" radius="75" stroke="5" w="1000" h="150" />
++		<shape name="nib_box_info" color="#000000" radius="40" stroke="5" w="1000" h="250" />
++		<shape name="nib_hold_base" color="#000000" radius="-1" stroke="5" w="984" h="160" />
++		<shape name="nib_hold_fill" color="#000000" radius="-1" w="984" h="160" />
++
++		<shape name="power_card" color="#000000" radius="36" stroke="4" w="324" h="294" />
+ 
+ 		<shape name="nb_empty" color="#00000000" w="318" h="144" />
+ 		<shape name="nb_hl" color="#B8B8B842" radius="-1" w="318" h="144" />
+@@ -41,6 +52,9 @@
+ 		<shape name="fab" color="%accent%" radius="-1" w="168" h="168" />
+ 		<shape name="fab_hl" color="%cards_bg%" radius="-1" w="168" h="168" />
+ 		<shape name="tab_hl" color="%accent%" radius="-1" w="312" h="8" />
++		<!-- nib segmented control (Wipe | Format Data): one outlined pill, the current half filled -->
++		<shape name="nib_seg_outline" color="#000000" radius="-1" stroke="5" w="768" h="100" />
++		<shape name="nib_seg_sel" color="#000000" radius="-1" w="384" h="100" />
+ 		
+ 		<image name="actionbar_btn" filename="Default/ActionBar/actionbar_btn" retainaspect="1"/>
+ 		<image name="actionbar_btn_hl" filename="Default/ActionBar/actionbar_btn_hl" retainaspect="1"/>
+@@ -78,7 +92,7 @@
+ 		<image name="style_apply_black" filename="SVG/Workshop/apply.svg" retainaspect="1" tint="#000000"/>
+ 		<image name="style_shadow" filename="Default/Workshop/style_shadow" retainaspect="1"/>
+ 	
+-		<font name="fixed" filename="FiraCode-Regular.ttf" size="29"/>
++		<font name="fixed" filename="FiraCode-Regular.ttf" size="44"/>
+ 		<!-- Battery -->
+ 		<image name="battery15" filename="Default/Battery/battery15" retainaspect="1"/>
+ 		<image name="battery5" filename="Default/Battery/battery5" retainaspect="1"/>
+diff --git a/gui/theme/portrait_hdpi/resources/styles.xml b/gui/theme/portrait_hdpi/resources/styles.xml
+index 3ee589cb0..33b56f41f 100644
+--- a/gui/theme/portrait_hdpi/resources/styles.xml
++++ b/gui/theme/portrait_hdpi/resources/styles.xml
+@@ -2,7 +2,8 @@
+ <recovery>
+ 	<styles>
+ 		<style name="nav_panel">
+-			<font resource="Secondary-navbar" color="%accent%"/>
++			<!-- nib style: selected section = black rounded block, white label -->
++			<font resource="Secondary-navbar" color="#FFFFFF"/>
+ 		</style>
+ 		<style name="nav_panel_d">
+ 			<font resource="Secondary-navbar" color="%text_action%"/>
+@@ -25,6 +26,16 @@
+ 			<font resource="Secondary" color="%accent%"/>
+ 		</style>
+ 		
++		<style name="nib_seg_btn">
++			<fill color="%transparent%"/>
++			<font resource="Secondary" color="#000000" highlightcolor="#46494C"/>
++		</style>
++
++		<style name="nib_seg_btn_sel">
++			<fill color="%transparent%"/>
++			<font resource="Secondary" color="#FFFFFF"/>
++		</style>
++
+ 		<style name="tab">
+ 			<image resource="tab_hl"/>
+ 		</style>
+@@ -49,7 +60,7 @@
+ 		</style>
+ 
+ 		<style name="text_ab_subtitle_lim">
+-			<limit length="36"/>
++			<limit length="24"/>
+ 			<font resource="Secondary" color="%actbar_color%"/>
+ 		</style>
+ 
+@@ -148,9 +159,15 @@
+ 			<image resource="btn_raised_warn"/>
+ 		</style>
+ 
++		<style name="nib_pill_btn">
++			<highlight color="%highlight_color%"/>
++			<font resource="Secondary" color="#000000"/>
++			<image resource="nib_pill_outline"/>
++		</style>
++
+ 		<style name="btn_raised_hl">
+ 			<highlight color="%highlight_color%"/>
+-			<font resource="Secondary" color="%text_hl_btn%"/>
++			<font resource="Secondary" color="%text%"/>
+ 			<image resource="btn_raised_hl"/>
+ 		</style>
+ 
+@@ -183,18 +200,31 @@
+ 			<background color="%background%"/>
+ 			<fastscroll rectcolor="%accent%" w="%fastscroll_w%" rectw="%fastscroll_rectw%" recth="%fastscroll_recth%" />
+ 			<icon selected="checkbox_true" unselected="checkbox_false"/>
+-			<iconsize w="%col1_x_caption%" h="90" padding="25"/>
++			<iconsize w="%col1_x_caption%" h="110" padding="50"/>
+ 			<font resource="body1" spacing="%fileselector_spacing%" color="%text%" />
+ 		</style>
+ 
++		<style name="nib_checklist">
++			<highlight color="%highlight_color_full%"/>
++			<background color="%background%"/>
++			<separator color="#000000" height="5" dotted="1" />
++			<group color="%groupitems_clr%" outline="5" radius="40" offset="40" inset="36"/>
++			<padding size="20"/>
++			<icon selected="checkbox_true" unselected="checkbox_false"/>
++			<iconsize w="220" h="140" padding="-6"/>
++			<font resource="body1" spacing="%fileselector_spacing%" color="%text%" />
++		</style>
++
++		<!-- nib: settings lists as outlined groups with dotted separators and big nib checkboxes -->
+ 		<style name="settingslist_group">
+ 			<highlight color="%highlight_color_full%"/>
+-			<group color="%groupitems_clr%"/>
+-			<padding top="40" bottom="40"/>
+ 			<background color="%background%"/>
++			<separator color="#000000" height="5" dotted="1" />
++			<group color="%groupitems_clr%" outline="5" radius="40" offset="40" inset="36"/>
++			<padding size="20"/>
+ 			<fastscroll rectcolor="%accent%" w="%fastscroll_w%" rectw="%fastscroll_rectw%" recth="%fastscroll_recth%" />
+ 			<icon selected="checkbox_true" unselected="checkbox_false"/>
+-			<iconsize w="%col1_x_caption%" h="90" padding="25"/>
++			<iconsize w="220" h="140" padding="-6"/>
+ 			<font resource="body1" spacing="%fileselector_spacing%" color="%text%" />
+ 		</style>
+ 
+@@ -204,13 +234,14 @@
+ 		</style>
+ 
+ 		<style name="radiobox_group">
+-			<group color="%groupitems_clr%"/>
+-			<padding top="40" bottom="40"/>
+-			<background color="%background%"/>
+ 			<highlight color="%highlight_color_full%"/>
++			<background color="%background%"/>
++			<separator color="#000000" height="5" dotted="1" />
++			<group color="%groupitems_clr%" outline="5" radius="40" offset="40" inset="36"/>
++			<padding size="20"/>
+ 			<fastscroll rectcolor="%accent%" w="%fastscroll_w%" rectw="%fastscroll_rectw%" recth="%fastscroll_recth%" />
+ 			<icon selected="radio_true" unselected="radio_false" />
+-			<iconsize w="%col1_x_caption%" h="90" padding="25"/>
++			<iconsize w="220" h="140" padding="-6"/>
+ 			<font resource="body1" spacing="%fileselector_spacing%" color="%text%" />
+ 		</style>
+ 		
+@@ -219,7 +250,7 @@
+ 			<highlight color="%highlight_color_full%"/>
+ 			<fastscroll rectcolor="%accent%" w="%fastscroll_w%" rectw="%fastscroll_rectw%" recth="%fastscroll_recth%" />
+ 			<icon selected="radio_true" unselected="radio_false" />
+-			<iconsize w="%col1_x_caption%" h="90" padding="25"/>
++			<iconsize w="%col1_x_caption%" h="110" padding="50"/>
+ 			<font resource="body1" spacing="%fileselector_spacing%" color="%text%" />
+ 		</style>
+ 		
+@@ -238,30 +269,35 @@
+ 
+ 		<style name="group_list">
+ 			<background color="%background%"/>
+-			<group arrowresource="arrow_r" color="%groupitems_clr%"/>
++			<separator color="#000000" height="5" dotted="1" />
++			<group arrowresource="nib_arrow" color="%groupitems_clr%" outline="5" radius="40" offset="40" inset="36"/>
++			<padding size="28"/>
+ 			<highlight color="%highlight_color_full%"/>
+ 			<fastscroll rectcolor="%accent%" w="%fastscroll_w%" rectw="%fastscroll_rectw%" recth="%fastscroll_recth%" />
+-			<iconsize w="216" h="%bl_h1%" padding="24"/>
++			<iconsize w="200" h="%bl_h1%" padding="0"/>
+ 			<font resource="button" spacing="%fileselector_spacing%" color="%text_menu%"/>
+ 		</style>
+ 
+ 		<style name="group_list_flat">
+ 			<background color="%background%"/>
+-			<group color="%groupitems_clr%"/>
++			<separator color="#000000" height="5" dotted="1" />
++			<group color="%groupitems_clr%" outline="5" radius="40" offset="40" inset="36"/>
++			<padding size="28"/>
+ 			<highlight color="%highlight_color_full%"/>
+ 			<fastscroll rectcolor="%accent%" w="%fastscroll_w%" rectw="%fastscroll_rectw%" recth="%fastscroll_recth%" />
+-			<iconsize w="216" h="%bl_h1%" padding="24"/>
++			<iconsize w="200" h="%bl_h1%" padding="0"/>
+ 			<font resource="button" spacing="%fileselector_spacing%" color="%text_menu%"/>
+ 		</style>
+ 
+ 		<style name="partitionlist">
+ 			<background color="%background%"/>
++			<separator color="#000000" height="5" dotted="1" inset="24" />
+ 			<group color="%groupitems_clr%"/>
+ 			<padding top="40" bottom="40"/>
+ 			<highlight color="%highlight_color_full%"/>
+ 			<fastscroll rectcolor="%accent%" w="%fastscroll_w%" rectw="%fastscroll_rectw%" recth="%fastscroll_recth%" />
+ 			<icon selected="checkbox_true" unselected="checkbox_false" />
+-			<iconsize w="%col1_x_caption%" h="90" padding="25"/>
++			<iconsize w="%col1_x_caption%" h="116" padding="50"/>
+ 			<font resource="body1" spacing="%fileselector_spacing%" color="%text%" />
+ 		</style>
+ 
+@@ -283,7 +319,7 @@
+ 			<highlight color="%highlight_color_full%"/>
+ 			<fastscroll rectcolor="%accent%" w="%fastscroll_w%" rectw="%fastscroll_rectw%" recth="%fastscroll_recth%" />
+ 			<icon selected="radio_true" unselected="radio_false" />
+-			<iconsize w="%col1_x_caption%" h="90" padding="25"/>
++			<iconsize w="%col1_x_caption%" h="110" padding="50"/>
+ 			<font resource="body1" spacing="%fileselector_spacing%" color="%text%" />
+ 		</style>
+ 
+@@ -291,8 +327,10 @@
+ 			<highlight color="%highlight_color_full%"/>
+ 			<fastscroll rectcolor="%accent%" w="%fastscroll_w%" rectw="%fastscroll_rectw%" recth="%fastscroll_recth%" />
+ 			<background color="%background%" />
++			<!-- nib style: thin black line between rows -->
++			<separator color="#000000" height="5" dotted="1" inset="48" />
+ 			<exicon up="up_icon" link="link_icon" block="block_icon"  zip="zip_icon" img="img_icon" txt="txt_icon" png="png_icon" />
+-			<iconsize w="216" h="168" padding="0" bg="fs_bg_big" />
++			<iconsize w="216" h="210" padding="0" bg="fs_bg_big" />
+ 			<font resource="body2" spacing="%fileselector_spacing%" color="%text%" />
+ 		</style>
+ 
+@@ -300,6 +338,8 @@
+ 			<highlight color="%highlight_color_full%"/>
+ 			<fastscroll rectcolor="%accent%" w="%fastscroll_w%" rectw="%fastscroll_rectw%" recth="%fastscroll_recth%" />
+ 			<background color="%background%" />
++			<!-- nib style: thin black line between rows -->
++			<separator color="#000000" height="5" dotted="1" inset="48" />
+ 			<exicon up="up_icon_small" link="link_icon_small" block="block_icon_small" zip="zip_icon_small" img="img_icon_small" txt="txt_icon_small" png="png_icon_small" />
+ 			<iconsize w="128" h="96" padding="-4" />
+ 			<font resource="body2" spacing="%fileselector_spacing%" color="%text%" />
+@@ -312,7 +352,9 @@
+ 		</style>
+ 		
+ 		<style name="slider_action">
+-			<resource base="slider_classic" used="slider_classic" touch="handle_h_classic"/>
++			<!-- nib style: press and hold to confirm; fills in 5 steps -->
++			<resource base="nib_hold_base" used="nib_hold_fill" touch="handle_h_classic"/>
++			<hold ms="1200" steps="5" text="{@nib_hold}" font="button" color="#000000"/>
+ 		</style>
+ 		
+ 		<style name="console">
+diff --git a/gui/theme/portrait_hdpi/resources/vars.xml b/gui/theme/portrait_hdpi/resources/vars.xml
+index ba55e4b00..5d3145895 100644
+--- a/gui/theme/portrait_hdpi/resources/vars.xml
++++ b/gui/theme/portrait_hdpi/resources/vars.xml
+@@ -25,7 +25,7 @@
+ 		<variable name="lock_action" value="0" persist="1"/>
+ 		<variable name="lock_info" value="1" persist="1"/>
+ 		<!--variable name="lock_btn" value="0" persist="1"/-->
+-		<variable name="lock_btn" persist="1"/>
++		<variable name="lock_btn" value="1" persist="1"/>
+ 
+ 		<!-- Device settings -->
+ 		<variable name="charging_now" value="0"/>
+@@ -126,7 +126,7 @@
+ 		<variable name="btn_float_size" value="168"/>
+ 		<variable name="btn_float_x" value="948"/>
+ 		<variable name="btn_float_y" value="%screen_h%-294"/>
+-		<variable name="btn_float_nav_y" value="%screen_h%-444"/>
++		<variable name="btn_float_nav_y" value="%screen_h%-560"/>
+ 		<variable name="btn_sfloat_1_y" value="%screen_h%-1104"/>
+ 		<variable name="btn_sfloat_2_y" value="%screen_h%-924"/>
+ 		<variable name="btn_sfloat_3_y" value="%screen_h%-744"/>
+@@ -139,31 +139,32 @@
+ 		<variable name="nav_panel_w" value="%screen_w%-96"/>
+ 		<variable name="nav_panel_x" value="48"/>
+ 		<variable name="nav_panel_y" value="%screen_h%-360"/>
++		<variable name="nib_sheet_y" value="%screen_h%-400"/>
+ 		<variable name="nav_icon_y" value="%screen_h%-282"/>
+ 		<variable name="nav_text_y" value="%screen_h%-202"/>
+-		<variable name="nav_item_y" value="%screen_h%-252"/>
+-		<variable name="nav_item_1" value="171"/>
+-		<variable name="nav_item_2" value="417"/>
+-		<variable name="nav_item_3" value="663"/>
+-		<variable name="nav_item_4" value="909"/>
++		<variable name="nav_item_y" value="%screen_h%-220"/>
++		<variable name="nav_item_1" value="135"/>
++		<variable name="nav_item_2" value="405"/>
++		<variable name="nav_item_3" value="675"/>
++		<variable name="nav_item_4" value="945"/>
+ 		<variable name="nav_path_w" value="648"/>
+ 
+ 		
+-		<variable name="np_pill_w" value="192"/>
+-		<variable name="np_pill_h" value="96"/>
+-		<variable name="np_pill_y" value="%screen_h%-330"/>
+-		<variable name="np_pill_x1" value="75"/> <!-- 48 + 27 -->
+-		<variable name="np_pill_x2" value="321"/> <!-- 48 + 27 + np_pill_w + 27 + 27 -->
+-		<variable name="np_pill_x3" value="567"/>
+-		<variable name="np_pill_x4" value="813"/>
++		<variable name="np_pill_w" value="262"/>
++		<variable name="np_pill_h" value="300"/>
++		<variable name="np_pill_y" value="%screen_h%-370"/>
++		<variable name="np_pill_x1" value="10"/> <!-- 48 + 27 -->
++		<variable name="np_pill_x2" value="274"/> <!-- 48 + 27 + np_pill_w + 27 + 27 -->
++		<variable name="np_pill_x3" value="544"/>
++		<variable name="np_pill_x4" value="808"/>
+ 		
+ 		<!-- File Selector w/ NavPanel -->
+ 		<variable name="files_np_w" value="%screen_min_cut%-600"/>
+ 		<variable name="files_np_mm_y" value="408+%cutout_w%"/>
+ 		
+ 		<!-- UI w/ NavPanel -->
+-		<variable name="slider_np_y" value="%screen_h%-534"/>
+-		<variable name="slider_text_np_y" value="%screen_h%-642"/>
++		<variable name="slider_np_y" value="%screen_h%-680"/>
++		<variable name="slider_text_np_y" value="%screen_h%-800"/>
+ 		<variable name="slider_text_y_l" value="%screen_original_h%-281"/>
+ 		
+ 		<!-- Wait screens -->
+@@ -174,7 +175,7 @@
+ 		<variable name="fullscreen_list_h" value="%screen_min_cut%-504"/>
+ 		<variable name="fullscreen_list_info_h" value="%screen_min_cut%-732"/>
+ 		<variable name="part_list_btns_h" value="%screen_min_cut%-1446"/> <!-- Backup parts -->
+-		<variable name="part_backup_info_y" value="%screen_h%-678"/>
++		<variable name="part_backup_info_y" value="%screen_h%-600"/>
+ 		<variable name="part_backup_line_y" value="%screen_h%-696"/>
+ 		<variable name="part_list_btns_9_h" value="%screen_min_cut%-1188"/> <!-- Wipe parts -->
+ 		<variable name="part_list_mount_h" value="%screen_min_cut%-654"/> <!-- Mount parts -->
+@@ -248,7 +249,7 @@
+ 		<variable name="warn_center2_y" value="%center_y%+40"/>
+ 		
+ 		<!-- button list height -->
+-		<variable name="bl_h1" value="144"/>
++		<variable name="bl_h1" value="126"/>
+ 		<variable name="bl_h2" value="288"/>
+ 		<variable name="bl_h3" value="432"/>
+ 		<variable name="bl_h4" value="576"/>
+@@ -394,13 +395,71 @@
+ 		<variable name="fileselector_width" value="%screen_w%"/>
+ 		<variable name="fileselector_terminal_height" value="%screen_min_cut%-600"/>
+ 		<variable name="fileselector_separatorheight" value="2"/>
+-		<variable name="fileselector_spacing" value="0"/>
++		<variable name="fileselector_spacing" value="16"/>
+ 		
+ 		<!-- Title / Title buttons -->
+-		<variable name="search_files_h" value="%screen_min_cut%-722"/>
+-		<variable name="search_files_y" value="360+%cutout_w%"/>
++		<variable name="search_files_h" value="%screen_min_cut%-822"/>
++		<variable name="search_files_y" value="440+%cutout_w%"/>
+ 		<variable name="search_bar_y" value="72+%cutout_w%"/>
+ 		<variable name="search_bar_bg_y" value="96+%cutout_w%"/>
++		<variable name="nib_zipbox_y" value="260+%cutout_w%"/>
++		<variable name="nib_zipbox_legend_y" value="230+%cutout_w%"/>
++		<variable name="nib_legend_w" value="110"/>
++		<variable name="nib_logbox_y" value="464+%cutout_w%"/>
++		<variable name="nib_logbox_legend_y" value="434+%cutout_w%"/>
++		<variable name="nib_logbox_h" value="%screen_min_cut%-792"/>
++		<variable name="nib_log_x" value="72"/>
++		<variable name="nib_log_w" value="900"/>
++		<variable name="nib_right_x" value="1032"/>
++		<variable name="nib_sl_y" value="500+%cutout_w%"/>
++		<variable name="nib_sl_h" value="%screen_h%-1100"/>
++		<variable name="nib_fm_y1" value="230+%cutout_w%"/>
++		<variable name="nib_fm_h1" value="400"/>
++		<variable name="nib_fm_y2" value="660+%cutout_w%"/>
++		<variable name="nib_fm_h2" value="%screen_h%-860"/>
++		<variable name="nib_done_sub_y" value="372+%cutout_w%"/>
++		<variable name="nib_bk_sub_y" value="245+%cutout_w%"/>
++		<variable name="nib_bk_name_y" value="345+%cutout_w%"/>
++		<variable name="nib_bk_name_legend_y" value="315+%cutout_w%"/>
++		<variable name="nib_bk_input_y" value="385+%cutout_w%"/>
++		<variable name="nib_bk_err_y" value="470+%cutout_w%"/>
++		<variable name="nib_input_w" value="920"/>
++		<variable name="nib_legend_w2" value="140"/>
++		<variable name="nib_legend2_cx" value="142"/>
++		<variable name="nib_legend_w3" value="230"/>
++		<variable name="nib_legend3_cx" value="187"/>
++		<variable name="nib_bk_parts_y" value="585+%cutout_w%"/>
++		<variable name="nib_bk_parts_legend_y" value="555+%cutout_w%"/>
++		<variable name="nib_bk_parts_h" value="%screen_h%-1295"/>
++		<variable name="nib_bk_plist_y" value="625+%cutout_w%"/>
++		<variable name="nib_bk_plist_h" value="%screen_h%-1365"/>
++		<variable name="nib_log_h" value="%screen_min_cut%-882"/>
++		<variable name="nib_zip_name_y" value="320+%cutout_w%"/>
++		<variable name="nib_zip_dir_y" value="410+%cutout_w%"/>
++		<variable name="gl_text_x_in" value="96"/>
++		<variable name="nib_opts_y" value="560+%cutout_w%"/>
++		<variable name="nib_opts_h" value="930"/>
++		<variable name="nib_queue_x" value="870"/>
++		<variable name="nib_queue_btn_y" value="%screen_h%-420"/>
++		<variable name="nib_queue_y" value="%screen_h%-529"/>
++		<variable name="nib_rs_opts_h" value="260"/>
++		<variable name="nib_rs_parts_y" value="880+%cutout_w%"/>
++		<variable name="nib_rs_parts_legend_y" value="850+%cutout_w%"/>
++		<variable name="nib_rs_parts_h" value="%screen_h%-1590"/>
++		<variable name="nib_rs_plist_y" value="920+%cutout_w%"/>
++		<variable name="nib_rs_plist_h" value="%screen_h%-1660"/>
++		<variable name="nib_dc_box_y" value="600+%cutout_w%"/>
++		<variable name="nib_dc_legend_y" value="570+%cutout_w%"/>
++		<variable name="nib_dc_input_y" value="627+%cutout_w%"/>
++		<variable name="nib_dc_input_w" value="820"/>
++		<variable name="nib_dc_eye_x" value="968"/>
++		<variable name="nib_dc_eye_y" value="675+%cutout_w%"/>
++		<variable name="nib_dc_fail_y" value="800+%cutout_w%"/>
++		<variable name="nib_bk_sheet_y" value="240+%cutout_w%"/>
++		<variable name="nib_bk_list_y" value="370+%cutout_w%"/>
++		<variable name="nib_bk_list_h" value="%screen_min_cut%-730"/>
++		<variable name="nib_topsheet_y" value="322+%cutout_w%"/>
++		<variable name="nib_topsheet_line_y" value="300+%cutout_w%"/>
+ 		<variable name="search_bar_line_y" value="238+%cutout_w%"/>
+ 		<variable name="path_text_y" value="268+%cutout_w%"/>
+ 		<variable name="path_y" value="240+%cutout_w%"/>
+@@ -408,8 +467,8 @@
+ 		<variable name="ab_search_y" value="168+%cutout_w%"/>
+ 		<variable name="ab_search_text_y" value="138+%cutout_w%"/>
+ 
+-		<variable name="ab_bc_double_u_y" value="90+%cutout_w%"/>
+-		<variable name="ab_bc_double_d_y" value="158+%cutout_w%"/>
++		<variable name="ab_bc_double_u_y" value="78+%cutout_w%"/>
++		<variable name="ab_bc_double_d_y" value="182+%cutout_w%"/>
+ 		<variable name="ab0_y" value="84+%cutout_w%"/>
+ 		<variable name="ab_y" value="156+%cutout_w%"/>
+ 		<variable name="ab2_y" value="324+%cutout_w%"/>
+@@ -437,7 +496,10 @@
+ 		<variable name="main_switch_icon_x" value="946"/>
+ 
+ 		<!-- Advanced -->
+-		<variable name="adv_additions_h" value="%screen_h%-1380"/>
++		<!-- nib: Menu second group sits below 4 rows of 168 + dividers -->
++		<variable name="adv_list1_h" value="690"/>
++		<variable name="adv_list2_y" value="975+%cutout_w%"/>
++		<variable name="adv_additions_h" value="%screen_h%-1430"/>
+ 
+ 		<!-- Sort menu -->
+ 		<variable name="ab_menu_y" value="72+%cutout_w%"/>
+@@ -474,13 +536,13 @@
+ 		<variable name="row_btn_bottom_y" value="%screen_h%-156"/>
+ 		<variable name="row_btn_y" value="%screen_h%-450"/>
+ 		<variable name="row_btn1_y" value="%screen_h%-300"/>
+-		<variable name="row_btn2_y" value="%screen_h%-579"/>
++		<variable name="row_btn2_y" value="%screen_h%-510"/>
+ 		<variable name="row_btn3_y" value="%screen_h%-729"/>
+ 		<variable name="btn_raised_left_x" value="48"/>
+ 		<variable name="btn_raised_right_x" value="1032"/>
+ 		<variable name="btn_w" value="471"/>
+ 		<variable name="btn_half_w" value="207"/>
+-		<variable name="btn_h" value="108"/>
++		<variable name="btn_h" value="136"/>
+ 		
+ 		<!-- Progress -->
+ 		<variable name="progressbar_x" value="0"/>
+@@ -495,7 +557,7 @@
+ 		
+ 		<!-- Input fields -->
+ 		<variable name="input_encr_width" value="696"/>
+-		<variable name="input_height" value="60"/>
++		<variable name="input_height" value="96"/>
+ 		<variable name="input_line_height" value="3"/>
+ 		<variable name="input_cursor_width" value="2"/>
+ 		
+diff --git a/gui/theme/portrait_hdpi/themes/accent.xml b/gui/theme/portrait_hdpi/themes/accent.xml
+index 7d8245fc5..d9397815b 100644
+--- a/gui/theme/portrait_hdpi/themes/accent.xml
++++ b/gui/theme/portrait_hdpi/themes/accent.xml
+@@ -2,8 +2,8 @@
+ <recovery>
+ 	<resources>
+ 		<!-- Controls -->
+-		<image name="radio_true" filename="SVG/Controls/radio_true_d.svg" retainaspect="1" tint="#000000"/>
+-		<image name="checkbox_true" filename="SVG/Controls/checkbox_true_d.svg" retainaspect="1" tint="#000000"/>
++		<image name="radio_true" filename="SVG/Controls/nib_radio_on.svg" retainaspect="1"/>
++		<image name="checkbox_true" filename="SVG/Controls/nib_check_on.svg" retainaspect="1"/>
+ 		<image name="slider_used" filename="SVG/Controls/slider_used.svg" tint="#000000"/>
+ 		<image name="handle" filename="SVG/Controls/handle.svg" retainaspect="1" tint="#000000"/>
+ 		<image name="handle_h" filename="SVG/Controls/handle_h.svg" retainaspect="1" tint="#000000"/>
+diff --git a/gui/theme/portrait_hdpi/themes/font.xml b/gui/theme/portrait_hdpi/themes/font.xml
+index 01cf9bdb1..afc928c60 100644
+--- a/gui/theme/portrait_hdpi/themes/font.xml
++++ b/gui/theme/portrait_hdpi/themes/font.xml
+@@ -1,36 +1,36 @@
+ <?xml version="1.0"?>
+ <recovery>
+ 	<resources>
+-		<font name="status" filename="GoogleSans-Medium.ttf" size="52"/>
+-		<font name="bigfont" filename="Roboto-Medium.ttf" size="62"/>
+-		<font name="body1" filename="Roboto-Medium.ttf" size="55"/>
+-		<font name="body2" filename="Roboto-Medium.ttf" size="55"/>
+-		<font name="subhead" filename="Roboto-Medium.ttf" size="68"/>
+-		<font name="title" filename="Roboto-Medium.ttf" size="78"/>
+-		<font name="mainbutton" filename="Roboto-Medium.ttf" size="83"/>
+-		<font name="button" filename="Roboto-Medium.ttf" size="53"/>
+-		<font name="menu" filename="Roboto-Medium.ttf" size="57"/>
+-		<font name="input_fail" filename="Roboto-Medium.ttf" size="42"/>
+-		<font name="splash" filename="Roboto-Medium.ttf" size="61"/>
++		<font name="status" filename="GoogleSans-Medium.ttf" size="65"/>
++		<font name="bigfont" filename="Roboto-Medium.ttf" size="78"/>
++		<font name="body1" filename="Roboto-Medium.ttf" size="69"/>
++		<font name="body2" filename="Roboto-Medium.ttf" size="69"/>
++		<font name="subhead" filename="Roboto-Medium.ttf" size="85"/>
++		<font name="title" filename="Roboto-Medium.ttf" size="98"/>
++		<font name="mainbutton" filename="Roboto-Medium.ttf" size="104"/>
++		<font name="button" filename="Roboto-Medium.ttf" size="66"/>
++		<font name="menu" filename="Roboto-Medium.ttf" size="71"/>
++		<font name="input_fail" filename="Roboto-Medium.ttf" size="52"/>
++		<font name="splash" filename="Roboto-Medium.ttf" size="76"/>
+ 
+-		<font name="font_l" filename="Roboto-Medium.ttf" size="68"/>
+-		<font name="font_m" filename="Roboto-Medium.ttf" size="55"/>
+-		<font name="font_s" filename="Roboto-Medium.ttf" size="47"/>
++		<font name="font_l" filename="Roboto-Medium.ttf" size="85"/>
++		<font name="font_m" filename="Roboto-Medium.ttf" size="69"/>
++		<font name="font_s" filename="Roboto-Medium.ttf" size="59"/>
+ 		<font name="font_b" filename="Roboto-Medium.ttf" size="200"/>
+ 
+-		<font name="keylabel" filename="Roboto-Medium.ttf" size="83"/>
+-		<font name="keylabel-bold" filename="Roboto-Medium.ttf" size="60"/>
++		<font name="keylabel" filename="Roboto-Medium.ttf" size="104"/>
++		<font name="keylabel-bold" filename="Roboto-Medium.ttf" size="75"/>
+ 		<font name="keylabel-num" filename="Roboto-Medium.ttf" size="130"/>
+-		<font name="keylabel-small" filename="Roboto-Medium.ttf" size="60"/>
+-		<font name="keylabel-longpress" filename="Roboto-Medium.ttf" size="42"/>
++		<font name="keylabel-small" filename="Roboto-Medium.ttf" size="75"/>
++		<font name="keylabel-longpress" filename="Roboto-Medium.ttf" size="52"/>
+ 		
+-		<font name="Secondary" filename="GoogleSans-Medium.ttf" size="55"/>
+-		<font name="Secondary-navbar" filename="GoogleSans-Medium.ttf" size="47"/>
+-		<font name="Secondary-title" filename="GoogleSans-Medium.ttf" size="75"/>
+-		<font name="caption" filename="GoogleSans-Medium.ttf" size="47"/>
++		<font name="Secondary" filename="GoogleSans-Medium.ttf" size="69"/>
++		<font name="Secondary-navbar" filename="GoogleSans-Medium.ttf" size="59"/>
++		<font name="Secondary-title" filename="GoogleSans-Medium.ttf" size="94"/>
++		<font name="caption" filename="GoogleSans-Medium.ttf" size="59"/>
+ 		
+-		<font name="clock" filename="GoogleSans-Medium.ttf" size="210"/>
+-		<font name="info" filename="GoogleSans-Medium.ttf" size="65"/>
++		<font name="clock" filename="GoogleSans-Medium.ttf" size="262"/>
++		<font name="info" filename="GoogleSans-Medium.ttf" size="81"/>
+ 	</resources>
+ 	
+ 	<variables>
+diff --git a/gui/theme/portrait_hdpi/themes/style.xml b/gui/theme/portrait_hdpi/themes/style.xml
+index 48b7ce38c..e54028ede 100644
+--- a/gui/theme/portrait_hdpi/themes/style.xml
++++ b/gui/theme/portrait_hdpi/themes/style.xml
+@@ -20,7 +20,7 @@
+ 		<image name="battery_android_5" filename="SVG/Icons/battery_android_5.svg" retainaspect="1" scale="2.60" tint="#000000"/>
+ 		<image name="battery_android_6" filename="SVG/Icons/battery_android_6.svg" retainaspect="1" scale="2.60" tint="#000000"/>
+ 		<image name="battery_android_full" filename="SVG/Icons/battery_android_full.svg" retainaspect="1" scale="2.60" tint="#000000"/>
+-		<image name="battery_android_alert" filename="SVG/Icons/battery_android_alert.svg" retainaspect="1" scale="2.60" tint="#FFA244"/>
++		<image name="battery_android_alert" filename="SVG/Icons/battery_android_alert.svg" retainaspect="1" scale="2.60" tint="#000000"/>
+ 
+ 		<!-- Fullscreen Icons -->
+ 		<image name="fs_usb" filename="Light/FullscreenIcons/usb" retainaspect="1"/>
+@@ -39,8 +39,8 @@
+ 		<!-- Controls -->
+ 		<image name="switch_off" filename="SVG/Controls/switch_off.svg" retainaspect="1" tint="#000000"/>
+ 		<image name="switch_on" filename="SVG/Controls/switch_on.svg" retainaspect="1" tint="#FFFFFF"/>
+-		<image name="checkbox_false" filename="SVG/Controls/checkbox_false_d.svg" retainaspect="1" tint="#000000"/>
+-		<image name="radio_false" filename="SVG/Controls/radio_false_d.svg" retainaspect="1" tint="#000000"/>
++		<image name="checkbox_false" filename="SVG/Controls/nib_check_off.svg" retainaspect="1"/>
++		<image name="radio_false" filename="SVG/Controls/nib_radio_off.svg" retainaspect="1"/>
+ 		<image name="slider_classic" filename="SVG/Controls/slider_classic.svg" retainaspect="1" tint="#FFFFFF"/>
+ 		<image name="quick_arrow" filename="SVG/Controls/qa_arrow.svg" retainaspect="1" tint="#000000"/>
+ 
+@@ -114,31 +114,37 @@
+ 		<image name="module_icon_small" filename="SVG/Icons/cube.svg" retainaspect="1" scale="3.25" tint="#000000"/>
+ 		<image name="module_icon" filename="SVG/Icons/cube.svg"  retainaspect="1" scale="3.25" tint="#000000"/>
+ 
+-		<image name="file_icon_small" filename="SVG/Icons/file.svg"  retainaspect="1" scale="3.25" tint="#1FC2E1"/>
+-		<image name="file_icon" filename="SVG/Icons/file.svg"  retainaspect="1" scale="3.25" tint="#1FC2E1"/>
++		<image name="file_icon_small" filename="SVG/Icons/file.svg"  retainaspect="1" scale="3.25" tint="#000000"/>
++		<image name="file_icon" filename="SVG/Icons/file.svg"  retainaspect="1" scale="3.25" tint="#000000"/>
+ 
+-		<image name="bkp_icon_small" filename="SVG/Icons/cloud.svg"  retainaspect="1" scale="3.25" tint="#31A952"/>
+-		<image name="bkp_icon" filename="SVG/Icons/cloud.svg"  retainaspect="1" scale="3.25" tint="#31A952"/>
++		<image name="bkp_icon_small" filename="SVG/Icons/cloud.svg"  retainaspect="1" scale="3.25" tint="#000000"/>
++		<image name="bkp_icon" filename="SVG/Icons/cloud.svg"  retainaspect="1" scale="3.25" tint="#000000"/>
+ 
+ 		<image name="zip_icon_small" filename="SVG/Icons/archive.svg"  retainaspect="1" scale="3.25" tint="#000000"/>
+ 		<image name="zip_icon" filename="SVG/Icons/archive.svg"  retainaspect="1" scale="3.25" tint="#000000"/>
+ 
+-		<image name="img_icon_small" filename="SVG/Icons/floppy.svg"  retainaspect="1" scale="3.25" tint="#1A73E8"/>
+-		<image name="img_icon" filename="SVG/Icons/floppy.svg"  retainaspect="1" scale="3.25" tint="#1A73E8"/>
++		<image name="img_icon_small" filename="SVG/Icons/floppy.svg"  retainaspect="1" scale="3.25" tint="#000000"/>
++		<image name="img_icon" filename="SVG/Icons/floppy.svg"  retainaspect="1" scale="3.25" tint="#000000"/>
+ 
+-		<image name="txt_icon_small" filename="SVG/Icons/text.svg"  retainaspect="1" scale="3.25" tint="#1FC2E1"/>
+-		<image name="txt_icon" filename="SVG/Icons/text.svg"  retainaspect="1" scale="3.25" tint="#1FC2E1"/>
++		<image name="txt_icon_small" filename="SVG/Icons/text.svg"  retainaspect="1" scale="3.25" tint="#000000"/>
++		<image name="txt_icon" filename="SVG/Icons/text.svg"  retainaspect="1" scale="3.25" tint="#000000"/>
+ 
+-		<image name="png_icon_small" filename="SVG/Icons/photo.svg"  retainaspect="1" scale="3.25" tint="#EC4435"/>
+-		<image name="png_icon" filename="SVG/Icons/photo.svg"  retainaspect="1" scale="3.25" tint="#EC4435"/>
++		<image name="png_icon_small" filename="SVG/Icons/photo.svg"  retainaspect="1" scale="3.25" tint="#000000"/>
++		<image name="png_icon" filename="SVG/Icons/photo.svg"  retainaspect="1" scale="3.25" tint="#000000"/>
+ 
+-		<image name="block_icon_small" filename="SVG/Icons/chip.svg"  retainaspect="1" scale="3.25" tint="#A142F4"/>
+-		<image name="block_icon" filename="SVG/Icons/chip.svg"  retainaspect="1" scale="3.25" tint="#A142F4"/>
++		<image name="block_icon_small" filename="SVG/Icons/chip.svg"  retainaspect="1" scale="3.25" tint="#000000"/>
++		<image name="block_icon" filename="SVG/Icons/chip.svg"  retainaspect="1" scale="3.25" tint="#000000"/>
+ 
+-		<image name="link_icon_small" filename="SVG/Icons/link.svg" retainaspect="1" scale="3.25" tint="#FBBC34"/>
+-		<image name="link_icon" filename="SVG/Icons/link.svg" retainaspect="1" scale="3.25" tint="#FBBC34"/>
++		<image name="link_icon_small" filename="SVG/Icons/link.svg" retainaspect="1" scale="3.25" tint="#000000"/>
++		<image name="link_icon" filename="SVG/Icons/link.svg" retainaspect="1" scale="3.25" tint="#000000"/>
+ 		<!-- Advanced -->
+ 		<image name="arrow_r" filename="SVG/Dialog/arrow_r.svg" retainaspect="1" tint="#000000"/>
++		<image name="nib_sheet_top" filename="SVG/Dialog/nib_sheet_top.svg" tint="#000000"/>
++		<image name="nib_sheet_bottom" filename="SVG/Dialog/nib_sheet_bottom.svg" tint="#000000"/>
++		<image name="nib_tab_left" filename="SVG/Dialog/nib_tab_left.svg"/>
++		<image name="nib_tab_mid" filename="SVG/Dialog/nib_tab_mid.svg"/>
++		<image name="nib_tab_right" filename="SVG/Dialog/nib_tab_right.svg"/>
++		<image name="nib_arrow" filename="SVG/Dialog/nib_arrow.svg" retainaspect="1" tint="#000000"/>
+ 
+ 		<!-- Icons -->
+ 		<image name="addons" filename="SVG/Icons/addons.svg" retainaspect="1" tint="#000000" scale="3.25"/>
+diff --git a/partitionmanager.cpp b/partitionmanager.cpp
+index d240c8134..b3f4e949f 100755
+--- a/partitionmanager.cpp
++++ b/partitionmanager.cpp
+@@ -4825,6 +4825,12 @@ bool TWPartitionManager::Unmap_Super_Devices() {
+ 	apex.Unmount();
+ #endif
+ 	LOGINFO("Unmap_Super_Devices\n");
++	// MP01 (nib): the TrustKernel TEE daemons that unlock /data run from the vendor partition, so
++	// vendor_a stays busy and can't be unmapped. Formatting doesn't need them: stop them first.
++	for (const char* svc : {"vendor.keymint-trustkernel", "vendor.gatekeeper-1-0", "teed"}) {
++		android::base::SetProperty("ctl.stop", svc);
++	}
++	usleep(500 * 1000);
+ 	for (auto iter = Partitions.begin(); iter != Partitions.end();) {
+ 		LOGINFO("Checking partition: %s\n", (*iter)->Get_Mount_Point().c_str());
+ 		if ((*iter)->Is_Super) {
+@@ -4835,7 +4841,13 @@ bool TWPartitionManager::Unmap_Super_Devices() {
+ 				blk_device_partition.append(PartitionManager.Get_Active_Slot_Suffix());
+ 			(*iter)->UnMount(false);
+ 			LOGINFO("removing dynamic partition: %s\n", blk_device_partition.c_str());
+-			destroyed = DestroyLogicalPartition(blk_device_partition);
++			struct stat mapped;
++			if (lstat(("/dev/block/mapper/" + blk_device_partition).c_str(), &mapped) != 0) {
++				// already unmapped: that's the goal, not a failure
++				destroyed = true;
++			} else {
++				destroyed = DestroyLogicalPartition(blk_device_partition);
++			}
+ 			std::string cow_partition = blk_device_partition + "-cow";
+ 			std::string cow_partition_path = "/dev/block/mapper/" + cow_partition;
+ 			struct stat st;

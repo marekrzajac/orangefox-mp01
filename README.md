@@ -1,0 +1,38 @@
+# OrangeFox for the Minimal Phone (MP01)
+
+An unofficial build of the **OrangeFox recovery** for the Minimal Phone MP01, with an e-ink theme:
+black and white, outlined groups, big hold-to-confirm buttons, and a layout sized for the 600×800 screen.
+
+> **Unofficial.** Not made by or affiliated with OrangeFox or Minimal Company.
+
+<!-- screenshot row -->
+| Home | Install | Backup | Unlock |
+|---|---|---|---|
+| ![](screenshots/home.png) | ![](screenshots/install.png) | ![](screenshots/backup.png) | ![](screenshots/unlock.png) |
+
+## What works
+- Unlocks your data with your PIN (Minimal's Android 15 and nib os).
+- Full backups and restores to the microSD card (super, data, boot partitions), with checksums.
+- Installing zips (nib os, Magisk, nib gapps), Format Data, file manager, MTP.
+- Magisk is built in: Fox Addons → Magisk.
+
+## Install
+1. Unlock the bootloader (Minimal's instructions).
+2. `fastboot flash vendor_boot_a OrangeFox-...-vendor_boot.img`
+3. `fastboot reboot recovery`
+To go back: flash your own saved `vendor_boot_a` image.
+
+> The recovery lives in **vendor_boot**. The image is built on the MP01's own vendor_boot
+> layout; flash only the image made for the MP01.
+
+## Notes
+- Uses your phone's own security chip to unlock data; nothing is written to protected partitions.
+- When restoring a backup, untick **Vendor_boot** to keep this recovery.
+- Keep **Micro SD** unticked in Wipe.
+
+## Source
+OrangeFox (fox_12.1) with our patches in [source/](source/) (GPL-3.0): the e-ink theme, full refresh
+on page change, and the nib style (plus Format Data and decrypt fixes for the MP01).
+
+## Credits
+OrangeFox Recovery Project · TWRP · Magisk (GPL-3.0) · Phosphor Icons (MIT).
